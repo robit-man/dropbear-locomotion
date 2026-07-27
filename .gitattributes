@@ -1,0 +1,8 @@
+# The Dropbear USD is larger than GitHub's normal object limit.
+*.usd filter=lfs diff=lfs merge=lfs -text
+
+*.gif binary
+*.mp4 binary
+*.onnx binary
+*.pt binary
+*.png binary

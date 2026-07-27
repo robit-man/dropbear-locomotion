@@ -1,0 +1,43 @@
+# External simulator checkout and local Python environment
+/IsaacLab/
+/env_isaaclab/
+
+# Local run products; curated release artifacts live in the tracked top-level
+# checkpoints/, configs/, evaluation/, media/, and training/ directories.
+/logs/
+/outputs/
+/artifacts/
+/reports/
+/training_notes/
+
+# Python and test caches
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Historical one-off launchers tied to unavailable model_4725 runs
+/scripts/live_pose_test_model_4725.sh
+/scripts/live_view_model_4725.sh
+/scripts/play_model_4725.sh
+/scripts/resume_2x_a100_with_live_view.sh
+/scripts/resume_3x_a100.sh
+/scripts/resume_single_a100.sh
+/scripts/train_convergence_lane.sh
+/scripts/plot_training_progress.py
+/dropbear_walk/scripts/reinforcement_learning/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
