@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.2.1 — 2026-07-27
+
+- Added six direction-aligned obstacle modes with terrain-matched planar and
+  turning commands.
+- Added reproducible Stage 66 continuation tooling with equal left/right knee
+  and step-through weights.
+- Added directional-obstacle support to the live training viewer.
+- Fixed manual playback instability by allowing the validated actor to remain
+  pinned while checkpoint metrics and live-training state continue updating.
+- Fixed compact-atlas terrain selection by mapping trainer and viewer tiles by
+  semantic label instead of numeric column.
+- Added bidirectional interpolation between genuine consecutive RTX frames,
+  with hard cuts for scene resets and unwarped HUD regions.
+- Added measured simulation/render rates and separate runtime-derived
+  simulation, render, and display hardware labels.
+- This patch contains no new policy checkpoint; Stage 66d continues training.
+
 ## v0.2.0 — 2026-07-27
 
 Experimental terrain and live-training update.

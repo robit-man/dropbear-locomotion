@@ -98,13 +98,67 @@ value-loss history.
 
 ## Rendering path
 
-The viewer uses native 960×540 A100 renders at the 50 Hz policy cadence. It
-does not synthesize or tile intermediate frames. Physics remains at 200 Hz,
-policy and input remain at 50 Hz, and the GT 1030 only presents the completed
-RGB texture and desktop controls.
+The viewer uses native 960×540 renders at the 50 Hz policy cadence. Physics
+remains at 200 Hz and policy/input remain at 50 Hz. The window estimates
+bidirectional optical flow only between two consecutive genuine RTX frames;
+it never feeds an interpolated result back into the next estimate. Large scene
+changes are presented as hard cuts, and HUD/plot regions remain unwarped.
+
+For the smooth, physically valid manual path, keep both the one-environment
+simulation and RTX render on the selected CUDA device:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 env_isaaclab/bin/python -u \
+  scripts/play_dropbear_live.py \
+  --actor-base-lin-vel \
+  --viewer-com-control \
+  --viewer-gait-period 0.55 \
+  --viewer-com-stand-height 1.052 \
+  --viewer-com-height-delta 0 \
+  --viewer-directional-obstacle-terrain \
+  --viewer-disable-pushes \
+  --viewer-reset-policy-joints-only \
+  --viewer-reset-joint-position-range 1 1 \
+  --viewer-reset-joint-velocity-range 0 0 \
+  --task Isaac-Dropbear-Velocity-Play-v0 \
+  --checkpoint checkpoints/dropbear_locomotion_v0.2.0/model_10479.pt \
+  --follow-checkpoints logs/rsl_rl/dropbear_velocity/STAGE66_RUN \
+  --pin-manual-policy \
+  --training-live-state /tmp/dropbear_training_live.json \
+  --viewer-command 0.20 \
+  --viewer-joystick-max-speed 1 \
+  --viewer-joystick-max-yaw-rate 1 \
+  --viewer-fps 50 \
+  --viewer-display-fps 50 \
+  --viewer-render-width 960 \
+  --viewer-render-height 540 \
+  --device cuda:0 \
+  --num_envs 1 \
+  --viz none
+```
+
+`--pin-manual-policy` keeps manual control on the explicitly selected,
+validated checkpoint. `--follow-checkpoints` still updates the epoch, loss,
+and current-training-checkpoint HUD, and `TRAIN LIVE` still mirrors the real
+trainer. This separation avoids hot-swapping an incompletely evaluated actor
+into the manually controlled episode.
+
+The compact viewer atlas contains one column per semantic terrain label.
+Incoming trainer snapshots are mapped by labels such as `forward_box` and
+`left_box`, not by the trainer's numeric column index. This keeps obstacle
+direction correct even though the full trainer and compact viewer have
+different atlas dimensions.
+
+The title and HUD report the runtime-derived simulation, render, and display
+hardware. `sim realtime` and `rendered` are measured achieved rates; the
+display number is the requested desktop presentation rate.
 
 ## Checkpoint following
 
 Pass `--follow-checkpoints <run-directory>` to adopt new `model_*.pt` files as
 training saves them. Adoption occurs only after a file is complete and the
 actor state loads successfully.
+
+Add `--pin-manual-policy` when new checkpoints should update telemetry without
+replacing the manual-control actor. Omit it only when deliberate checkpoint
+hot-reload testing is desired.

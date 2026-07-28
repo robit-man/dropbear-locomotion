@@ -44,3 +44,12 @@ class UniformLevelVelocityCommandCfg(UniformVelocityCommandCfg):
         1.0,
     )
     """Relative sampling weights for forward, backward, left, and right."""
+
+    directional_obstacle_commands: bool = False
+    """Pair commands with directional obstacle tiles by terrain type."""
+
+    directional_obstacle_speed: float = 0.20
+    """Planar speed used by directional obstacle command modes."""
+
+    directional_turn_yaw_rate: float = 0.20
+    """Signed yaw magnitude for turn-left/right obstacle approaches."""

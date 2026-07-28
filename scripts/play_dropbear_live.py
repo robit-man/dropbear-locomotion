@@ -91,11 +91,26 @@ if VIEWER_PLANE_ONLY:
 VIEWER_OBSTACLE_TERRAIN = "--viewer-obstacle-terrain" in sys.argv
 if VIEWER_OBSTACLE_TERRAIN:
     sys.argv.remove("--viewer-obstacle-terrain")
+VIEWER_DIRECTIONAL_OBSTACLE_TERRAIN = (
+    "--viewer-directional-obstacle-terrain" in sys.argv
+)
+if VIEWER_DIRECTIONAL_OBSTACLE_TERRAIN:
+    sys.argv.remove("--viewer-directional-obstacle-terrain")
+if VIEWER_OBSTACLE_TERRAIN and VIEWER_DIRECTIONAL_OBSTACLE_TERRAIN:
+    raise ValueError(
+        "--viewer-obstacle-terrain conflicts with "
+        "--viewer-directional-obstacle-terrain"
+    )
+if VIEWER_OBSTACLE_TERRAIN or VIEWER_DIRECTIONAL_OBSTACLE_TERRAIN:
     if VIEWER_PLANE_ONLY:
         raise ValueError(
-            "--viewer-obstacle-terrain conflicts with --viewer-plane"
+            "Viewer obstacle terrain conflicts with --viewer-plane"
         )
-    os.environ["DROPBEAR_OBSTACLE_TERRAIN"] = "1"
+    if VIEWER_DIRECTIONAL_OBSTACLE_TERRAIN:
+        os.environ["DROPBEAR_DIRECTIONAL_OBSTACLE_TERRAIN"] = "1"
+        os.environ["DROPBEAR_DIRECTIONAL_OBSTACLE_COMMANDS"] = "1"
+    else:
+        os.environ["DROPBEAR_OBSTACLE_TERRAIN"] = "1"
     os.environ["DROPBEAR_TERRAIN_HEIGHT_SCAN"] = "1"
 VIEWER_DISABLE_PUSHES = "--viewer-disable-pushes" in sys.argv
 if VIEWER_DISABLE_PUSHES:
@@ -255,6 +270,7 @@ if GUIDED_SEQUENCE:
     sys.argv.remove("--guided-sequence")
 FOLLOW_STATE: dict[str, Any] = {
     "checkpoint": None,
+    "actor_checkpoint": None,
     "iteration": None,
     "command": 0.10,
     "reward": None,
@@ -303,6 +319,16 @@ def _pop_int_arg(name: str) -> int | None:
 
 
 FOLLOW_CHECKPOINT_DIR = _pop_path_arg("--follow-checkpoints")
+PIN_MANUAL_POLICY = "--pin-manual-policy" in sys.argv
+if PIN_MANUAL_POLICY:
+    sys.argv.remove("--pin-manual-policy")
+try:
+    _checkpoint_arg_index = sys.argv.index("--checkpoint")
+    PINNED_ACTOR_CHECKPOINT = Path(
+        sys.argv[_checkpoint_arg_index + 1]
+    ).stem
+except (ValueError, IndexError):
+    PINNED_ACTOR_CHECKPOINT = "startup actor"
 TRAINING_LIVE_STATE = _pop_path_arg("--training-live-state")
 VIEWER_COMMAND = _pop_float_arg("--viewer-command")
 if VIEWER_COMMAND is not None and not -2.0 <= VIEWER_COMMAND <= 2.0:
@@ -335,8 +361,8 @@ if not 0.05 <= VIEWER_JOYSTICK_MAX_YAW_RATE <= 3.0:
 VIEWER_FPS = _pop_float_arg("--viewer-fps")
 if VIEWER_FPS is None:
     VIEWER_FPS = 50.0
-if not 5.0 <= VIEWER_FPS <= 50.0:
-    raise ValueError("--viewer-fps must be between 5 and 50")
+if not 0.25 <= VIEWER_FPS <= 50.0:
+    raise ValueError("--viewer-fps must be between 0.25 and 50")
 VIEWER_DISPLAY_FPS = _pop_float_arg("--viewer-display-fps")
 if VIEWER_DISPLAY_FPS is None:
     VIEWER_DISPLAY_FPS = 50.0
@@ -399,6 +425,17 @@ def _display_gpu_name() -> str:
     except (OSError, subprocess.SubprocessError, ValueError):
         pass
     return "desktop GPU"
+
+
+def _cpu_name() -> str:
+    """Return the host CPU model without hard-coding workstation hardware."""
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except (OSError, IndexError):
+        pass
+    return "CPU"
 
 
 def _latest_training_state(
@@ -477,19 +514,25 @@ if FOLLOW_CHECKPOINT_DIR is not None:
                 return
             if checkpoint == self.last_checkpoint:
                 return
-            self.runner.load(
-                str(checkpoint),
-                load_cfg={
-                    "actor": True,
-                    "critic": False,
-                    "optimizer": False,
-                    "iteration": False,
-                    "rnd": False,
-                },
-            )
-            self.runner.alg.eval_mode()
+            if not PIN_MANUAL_POLICY:
+                self.runner.load(
+                    str(checkpoint),
+                    load_cfg={
+                        "actor": True,
+                        "critic": False,
+                        "optimizer": False,
+                        "iteration": False,
+                        "rnd": False,
+                    },
+                )
+                self.runner.alg.eval_mode()
             self.last_checkpoint = checkpoint
             FOLLOW_STATE["checkpoint"] = checkpoint.stem
+            FOLLOW_STATE["actor_checkpoint"] = (
+                PINNED_ACTOR_CHECKPOINT
+                if PIN_MANUAL_POLICY
+                else checkpoint.stem
+            )
             FOLLOW_STATE.update(
                 _latest_training_state(
                     FOLLOW_CHECKPOINT_DIR,
@@ -499,7 +542,10 @@ if FOLLOW_CHECKPOINT_DIR is not None:
             if VIEWER_COMMAND is not None:
                 FOLLOW_STATE["command"] = VIEWER_COMMAND
             print(
-                f"[LIVE FOLLOW] Adopted {checkpoint.name} at "
+                f"[LIVE FOLLOW] "
+                f"{'Observed' if PIN_MANUAL_POLICY else 'Adopted'} "
+                f"{checkpoint.name}"
+                f"{f' with pinned {PINNED_ACTOR_CHECKPOINT}' if PIN_MANUAL_POLICY else ''} at "
                 f"vx {FOLLOW_STATE['command']:+.2f} m/s, "
                 f"vy {(VIEWER_LATERAL_SPEED or 0.0):+.2f} m/s, "
                 f"yaw {(VIEWER_YAW_RATE or 0.0):+.2f} rad/s"
@@ -535,7 +581,11 @@ def make_with_live_camera(env_id: str, *args: Any, **kwargs: Any) -> gym.Env:
             ranges.lin_vel_y = (lateral_speed, lateral_speed)
             yaw_rate = VIEWER_YAW_RATE or 0.0
             ranges.ang_vel_z = (yaw_rate, yaw_rate)
-            if VIEWER_OBSTACLE_TERRAIN and TRAINING_LIVE_STATE is None:
+            if (
+                VIEWER_OBSTACLE_TERRAIN
+                and not VIEWER_DIRECTIONAL_OBSTACLE_TERRAIN
+                and TRAINING_LIVE_STATE is None
+            ):
                 # Guarantee the single displayed environment gets an anchored
                 # box rather than landing in the flat retention fraction.
                 generator = env_cfg.scene.terrain.terrain_generator
@@ -544,7 +594,39 @@ def make_with_live_camera(env_id: str, *args: Any, **kwargs: Any) -> gym.Env:
                 generator.num_rows = 2
                 generator.num_cols = 1
                 env_cfg.scene.terrain.max_init_terrain_level = 1
-            elif not VIEWER_OBSTACLE_TERRAIN:
+            elif (
+                VIEWER_DIRECTIONAL_OBSTACLE_TERRAIN
+                and TRAINING_LIVE_STATE is not None
+            ):
+                # The trainer needs 64 terrain columns to distribute 512
+                # environments. The one-environment renderer only needs one
+                # representative column for each label. Keeping all nine
+                # difficulty rows preserves the obstacle-height curriculum
+                # while cutting render-scene terrain geometry by about 9x.
+                generator = env_cfg.scene.terrain.terrain_generator
+                for sub_terrain in generator.sub_terrains.values():
+                    sub_terrain.proportion = 1.0
+                generator.num_cols = len(generator.sub_terrains)
+                env_cfg.scene.terrain.max_init_terrain_level = (
+                    generator.num_rows - 1
+                )
+            elif (
+                VIEWER_OBSTACLE_TERRAIN
+                and TRAINING_LIVE_STATE is not None
+            ):
+                # Flat plus one forward-box column is sufficient to mirror
+                # every source level for the legacy obstacle curriculum.
+                generator = env_cfg.scene.terrain.terrain_generator
+                for sub_terrain in generator.sub_terrains.values():
+                    sub_terrain.proportion = 1.0
+                generator.num_cols = len(generator.sub_terrains)
+                env_cfg.scene.terrain.max_init_terrain_level = (
+                    generator.num_rows - 1
+                )
+            elif not (
+                VIEWER_OBSTACLE_TERRAIN
+                or VIEWER_DIRECTIONAL_OBSTACLE_TERRAIN
+            ):
                 # The finite play terrain can be walked off during a persistent
                 # viewer. Use an infinite plane for legacy flat-ground follow.
                 env_cfg.scene.terrain.terrain_type = "plane"
@@ -870,6 +952,9 @@ class FfplayLiveViewer(gym.Wrapper):
         self._frame_index = 0
         self._simulation_step_count = 0
         self._wall_start_time = time.perf_counter()
+        self._measurement_wall_start = self._wall_start_time
+        self._measurement_sim_step_start = 0
+        self._measurement_frame_start = 0
         self._presentation_stride = max(
             1,
             round(1.0 / (VIEWER_FPS * float(env.unwrapped.step_dt))),
@@ -895,8 +980,15 @@ class FfplayLiveViewer(gym.Wrapper):
             self._simulation_gpu_name = torch.cuda.get_device_name(
                 simulation_index
             )
+            self._render_gpu_name = self._simulation_gpu_name
         else:
-            self._simulation_gpu_name = str(simulation_device)
+            self._simulation_gpu_name = _cpu_name()
+            if torch.cuda.is_available():
+                self._render_gpu_name = torch.cuda.get_device_name(
+                    torch.cuda.current_device()
+                )
+            else:
+                self._render_gpu_name = self._simulation_gpu_name
         self._display_gpu_name = _display_gpu_name()
         self._speed_ema: float | None = None
         self._lateral_speed_ema: float | None = None
@@ -956,7 +1048,10 @@ class FfplayLiveViewer(gym.Wrapper):
         self._feet_min_lateral_separation = float(
             os.environ.get("DROPBEAR_FEET_MIN_LATERAL_SEPARATION", "0.08")
         )
-        if VIEWER_OBSTACLE_TERRAIN and TRAINING_LIVE_STATE is not None:
+        if (
+            VIEWER_OBSTACLE_TERRAIN
+            or VIEWER_DIRECTIONAL_OBSTACLE_TERRAIN
+        ) and TRAINING_LIVE_STATE is not None:
             self._move_manual_view_to_obstacle_tile()
         if VIEWER_POSE_SEQUENCE:
             self._pose_joint_ids, _ = robot.find_joints(
@@ -1006,6 +1101,7 @@ class FfplayLiveViewer(gym.Wrapper):
             "--title",
             (
                 f"Dropbear LIVE — {self._simulation_gpu_name} simulation / "
+                f"{self._render_gpu_name} render / "
                 f"{self._display_gpu_name} display"
             ),
         ]
@@ -1022,7 +1118,7 @@ class FfplayLiveViewer(gym.Wrapper):
             os.set_blocking(self._viewer.stdout.fileno(), False)
         print(
             f"[LIVE VIEW] Opened interactive desktop viewer for "
-            f"{width}x{height} {self._simulation_gpu_name}-rendered frames "
+            f"{width}x{height} {self._render_gpu_name}-rendered frames "
             f"(PID {self._viewer.pid})."
         )
 
@@ -1125,7 +1221,10 @@ class FfplayLiveViewer(gym.Wrapper):
             return
         old_origin = terrain.env_origins[0].clone()
         level = min(1, int(terrain.terrain_origins.shape[0]) - 1)
-        terrain_type = int(terrain.terrain_origins.shape[1]) // 2
+        # The compact directional atlas has one column per semantic label.
+        # Selecting the middle numeric column can put the manual actor on a
+        # lateral/turning obstacle instead of the forward box it learned.
+        terrain_type = list(generator.sub_terrains).index("forward_box")
         terrain.terrain_levels[0] = level
         terrain.terrain_types[0] = terrain_type
         terrain.env_origins[0] = terrain.terrain_origins[level, terrain_type]
@@ -1303,12 +1402,24 @@ class FfplayLiveViewer(gym.Wrapper):
         terrain = unwrapped.scene.terrain
         level = terrain_state.get("level")
         terrain_type = terrain_state.get("type")
+        terrain_label = terrain_state.get("label")
         if (
             terrain is not None
             and terrain.terrain_origins is not None
             and level is not None
             and terrain_type is not None
         ):
+            generator = terrain.cfg.terrain_generator
+            if (
+                generator is not None
+                and terrain_label in generator.sub_terrains
+            ):
+                # Live training publishes the trainer's 64-column type index.
+                # The viewer uses a compact one-column-per-label atlas, so map
+                # by semantic label instead of clamping the source index.
+                terrain_type = list(generator.sub_terrains).index(
+                    terrain_label
+                )
             level = max(
                 0,
                 min(int(level), int(terrain.terrain_origins.shape[0]) - 1),
@@ -1763,16 +1874,35 @@ class FfplayLiveViewer(gym.Wrapper):
             iteration = FOLLOW_STATE.get("iteration")
             if iteration is None:
                 iteration = _checkpoint_iteration(Path(checkpoint_name))
+            viewer_elapsed_s = max(
+                time.perf_counter() - self._measurement_wall_start,
+                1.0e-6,
+            )
+            sim_realtime_factor = (
+                (
+                    self._simulation_step_count
+                    - self._measurement_sim_step_start
+                )
+                * float(self.env.unwrapped.step_dt)
+                / viewer_elapsed_s
+            )
+            achieved_render_fps = (
+                self._frame_index - self._measurement_frame_start
+            ) / viewer_elapsed_s
             right_lines = [
                 f"epoch {int(iteration)}" if int(iteration) >= 0 else "epoch --",
                 checkpoint_name,
+                (
+                    f"manual actor {FOLLOW_STATE['actor_checkpoint']}"
+                    if FOLLOW_STATE.get("actor_checkpoint") != checkpoint_name
+                    else f"actor {checkpoint_name}"
+                ),
                 f"{self._simulation_gpu_name} simulation",
+                f"{self._render_gpu_name} render",
                 f"{self._display_gpu_name} display",
                 (
-                    f"sim realtime x"
-                    f"{self._simulation_step_count * float(self.env.unwrapped.step_dt) / max(time.perf_counter() - self._wall_start_time, 1.0e-6):.2f}"
-                    f"  render "
-                    f"{1.0 / (self._presentation_stride * float(self.env.unwrapped.step_dt)):.0f}"
+                    f"sim realtime x{sim_realtime_factor:.2f}"
+                    f"  rendered {achieved_render_fps:.2f}"
                     f" / display {VIEWER_DISPLAY_FPS:.0f} fps"
                 ),
             ]
@@ -1931,6 +2061,10 @@ class FfplayLiveViewer(gym.Wrapper):
 
         if self._viewer is None:
             self._start_viewer(frame)
+            if self._viewer is not None:
+                self._measurement_wall_start = time.perf_counter()
+                self._measurement_sim_step_start = self._simulation_step_count
+                self._measurement_frame_start = self._frame_index
         if self._viewer is None or self._viewer.stdin is None:
             return
         if self._viewer.poll() is not None:
@@ -2005,6 +2139,19 @@ class FfplayLiveViewer(gym.Wrapper):
             # Controls remain responsive at the 50 Hz policy rate even when
             # RGB readback/presentation is intentionally decimated.
             self._poll_camera_controls()
+        # The stock player's --real-time limiter budgets only the environment
+        # call and can leave persistent time dilation from work immediately
+        # outside that call. Pace against the visible viewer epoch instead:
+        # sleep only while ahead, and never add delay when rendering is behind.
+        if self._viewer is not None:
+            simulated_elapsed_s = (
+                self._simulation_step_count
+                - self._measurement_sim_step_start
+            ) * float(self.env.unwrapped.step_dt)
+            wall_elapsed_s = time.perf_counter() - self._measurement_wall_start
+            sleep_s = simulated_elapsed_s - wall_elapsed_s
+            if sleep_s > 0.0:
+                time.sleep(sleep_s)
         return result
 
     def reset(self, **kwargs):

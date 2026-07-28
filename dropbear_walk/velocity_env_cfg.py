@@ -97,7 +97,13 @@ COM_VERTICAL_VELOCITY_ERROR_SCALE = float(
     os.environ.get("DROPBEAR_COM_VERTICAL_VELOCITY_ERROR_SCALE", "0.10")
 )
 GAIT_PERIOD = float(os.environ.get("DROPBEAR_GAIT_PERIOD", "0.60"))
-OBSTACLE_TERRAIN = os.environ.get("DROPBEAR_OBSTACLE_TERRAIN") == "1"
+DIRECTIONAL_OBSTACLE_TERRAIN = (
+    os.environ.get("DROPBEAR_DIRECTIONAL_OBSTACLE_TERRAIN") == "1"
+)
+OBSTACLE_TERRAIN = (
+    os.environ.get("DROPBEAR_OBSTACLE_TERRAIN") == "1"
+    or DIRECTIONAL_OBSTACLE_TERRAIN
+)
 TERRAIN_HEIGHT_SCAN = (
     os.environ.get("DROPBEAR_TERRAIN_HEIGHT_SCAN") == "1"
     or OBSTACLE_TERRAIN
@@ -113,10 +119,28 @@ _SUB_TERRAINS = {
         proportion=0.35 if OBSTACLE_TERRAIN else 1.0
     ),
 }
-if OBSTACLE_TERRAIN:
+if DIRECTIONAL_OBSTACLE_TERRAIN:
+    for _direction in (
+        "forward",
+        "backward",
+        "left",
+        "right",
+        "turn_left",
+        "turn_right",
+    ):
+        _SUB_TERRAINS[f"{_direction}_box"] = ForwardBoxTerrainCfg(
+            proportion=0.65 / 6.0,
+            height_range=(0.03, 0.14),
+            approach_direction=_direction,
+            forward_distance=1.0,
+            forward_length=0.30,
+            lateral_width=1.40,
+        )
+elif OBSTACLE_TERRAIN:
     _SUB_TERRAINS["forward_box"] = ForwardBoxTerrainCfg(
         proportion=0.65,
         height_range=(0.03, 0.14),
+        approach_direction="forward",
         forward_distance=1.0,
         forward_length=0.30,
         lateral_width=1.40,
@@ -1751,6 +1775,48 @@ class DropbearVelocityEnvCfg(ManagerBasedRLEnvCfg):
             ranges.ang_vel_z = (low, high)
             self.commands.base_velocity.limit_ranges = ranges
             self.commands.base_velocity.rel_heading_envs = 0.0
+
+        if (
+            os.environ.get("DROPBEAR_DIRECTIONAL_OBSTACLE_COMMANDS")
+            == "1"
+        ):
+            if not DIRECTIONAL_OBSTACLE_TERRAIN:
+                raise ValueError(
+                    "Directional obstacle commands require directional "
+                    "obstacle terrain"
+                )
+            speed = float(
+                os.environ.get(
+                    "DROPBEAR_DIRECTIONAL_OBSTACLE_SPEED",
+                    "0.20",
+                )
+            )
+            turn_rate = float(
+                os.environ.get(
+                    "DROPBEAR_DIRECTIONAL_TURN_YAW_RATE",
+                    "0.20",
+                )
+            )
+            if not 0.05 <= speed <= 1.0:
+                raise ValueError(
+                    "Directional obstacle speed must be within [0.05, 1.0]"
+                )
+            if not 0.05 <= turn_rate <= 1.5:
+                raise ValueError(
+                    "Directional turn yaw rate must be within [0.05, 1.5]"
+                )
+            command_cfg = self.commands.base_velocity
+            command_cfg.directional_obstacle_commands = True
+            command_cfg.directional_obstacle_speed = speed
+            command_cfg.directional_turn_yaw_rate = turn_rate
+            command_cfg.ranges.lin_vel_x = (-speed, speed)
+            command_cfg.ranges.lin_vel_y = (-speed, speed)
+            command_cfg.ranges.ang_vel_z = (-turn_rate, turn_rate)
+            command_cfg.limit_ranges = command_cfg.ranges
+            command_cfg.rel_standing_envs = 0.0
+            command_cfg.rel_heading_envs = 0.0
+            command_cfg.heading_command = False
+            self.curriculum.lin_vel_cmd_levels = None
 
         standing_env_fraction = os.environ.get(
             "DROPBEAR_STANDING_ENV_FRACTION"

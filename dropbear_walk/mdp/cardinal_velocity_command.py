@@ -27,6 +27,9 @@ class CardinalVelocityCommand(UniformVelocityCommand):
     cfg: UniformLevelVelocityCommandCfg
 
     def _resample_command(self, env_ids: Sequence[int]):
+        if self.cfg.directional_obstacle_commands:
+            self._resample_directional_obstacle_command(env_ids)
+            return
         if not self.cfg.cardinal_commands:
             super()._resample_command(env_ids)
             return
@@ -81,5 +84,95 @@ class CardinalVelocityCommand(UniformVelocityCommand):
             )
         self.vel_command_b[env_ids_tensor, :2] = cardinal_speeds[modes]
         self.vel_command_b[env_ids_tensor, 2] = 0.0
+        self.is_heading_env[env_ids_tensor] = False
+        self.is_standing_env[env_ids_tensor] = False
+
+    def _terrain_label_by_type(self) -> dict[int, str]:
+        terrain = self._env.scene.terrain
+        if terrain is None or terrain.cfg.terrain_generator is None:
+            return {}
+        generator = terrain.cfg.terrain_generator
+        names = list(generator.sub_terrains)
+        proportions = torch.tensor(
+            [
+                float(generator.sub_terrains[name].proportion)
+                for name in names
+            ],
+            device=self.device,
+        )
+        proportions /= torch.sum(proportions)
+        cumulative = torch.cumsum(proportions, dim=0)
+        labels: dict[int, str] = {}
+        for terrain_type in range(int(generator.num_cols)):
+            fraction = (terrain_type + 0.001) / int(generator.num_cols)
+            index = int(
+                torch.nonzero(fraction < cumulative, as_tuple=False)[0, 0]
+            )
+            labels[terrain_type] = names[index]
+        return labels
+
+    def _resample_directional_obstacle_command(
+        self,
+        env_ids: Sequence[int],
+    ) -> None:
+        """Pair each directional terrain tile with an approach command."""
+        env_ids_tensor = torch.as_tensor(
+            env_ids,
+            dtype=torch.long,
+            device=self.device,
+        )
+        if env_ids_tensor.numel() == 0:
+            return
+        speed = float(self.cfg.directional_obstacle_speed)
+        turn_rate = float(self.cfg.directional_turn_yaw_rate)
+        if speed <= 0.0 or turn_rate <= 0.0:
+            raise ValueError(
+                "Directional obstacle speed and turn yaw rate must be positive"
+            )
+        mode_commands = {
+            "forward_box": (speed, 0.0, 0.0),
+            "backward_box": (-speed, 0.0, 0.0),
+            "left_box": (0.0, speed, 0.0),
+            "right_box": (0.0, -speed, 0.0),
+            "turn_left_box": (speed, 0.0, turn_rate),
+            "turn_right_box": (speed, 0.0, -turn_rate),
+        }
+        flat_commands = torch.tensor(
+            list(mode_commands.values()),
+            dtype=self.vel_command_b.dtype,
+            device=self.device,
+        )
+        terrain = self._env.scene.terrain
+        label_by_type = self._terrain_label_by_type()
+        if (
+            terrain is None
+            or not hasattr(terrain, "terrain_types")
+            or not label_by_type
+        ):
+            modes = torch.randint(
+                0,
+                flat_commands.shape[0],
+                (env_ids_tensor.numel(),),
+                device=self.device,
+            )
+            self.vel_command_b[env_ids_tensor, :3] = flat_commands[modes]
+        else:
+            terrain_types = terrain.terrain_types[env_ids_tensor]
+            for local_index, (env_id, terrain_type) in enumerate(
+                zip(env_ids_tensor, terrain_types, strict=True)
+            ):
+                label = label_by_type[int(terrain_type)]
+                if label == "flat":
+                    # Deterministic by environment keeps all six flat-ground
+                    # retention modes represented in every rollout.
+                    mode = int(env_id) % int(flat_commands.shape[0])
+                    command = flat_commands[mode]
+                else:
+                    command = torch.tensor(
+                        mode_commands[label],
+                        dtype=self.vel_command_b.dtype,
+                        device=self.device,
+                    )
+                self.vel_command_b[env_id, :3] = command
         self.is_heading_env[env_ids_tensor] = False
         self.is_standing_env[env_ids_tensor] = False

@@ -12,6 +12,39 @@ The exact resolved environment and agent configurations are preserved in
 `configs/release_v0.1.0/`. The TensorBoard event file is in
 `training/stage46/`.
 
+## Stage 66 directional obstacle continuation
+
+Run the six-mode obstacle branch from the published v0.2.0 checkpoint:
+
+```bash
+DROPBEAR_TRAIN_GPU=1 \
+DROPBEAR_LIVE_STATE=/tmp/dropbear_training_live.json \
+bash scripts/train_stage66_directional_obstacles.sh
+```
+
+Set `DROPBEAR_TRAIN_GPU=0,1,2` and `DROPBEAR_TRAIN_GPU_COUNT=3` to run one
+512-environment simulator per A100. Torchrun and RSL-RL synchronize one shared
+policy across the 1,536 total environments. Only rank zero publishes the live
+training snapshot.
+
+The curriculum retains 35% flat tiles and assigns the remaining 65% equally
+to forward, backward, left, right, turn-left, and turn-right box approaches.
+Each terrain label deterministically selects its matching body-frame command.
+The turn modes use `vx=+0.20 m/s` with `wz=+/-0.20 rad/s`; cardinal modes use
+one planar component at `+/-0.20 m/s`.
+
+This continuation removes the previous corrective asymmetry: both
+alternating-knee weights are `1`, and both step-through weights are `1`.
+Mass and contact friction remain randomized. Pushes are disabled only for the
+first directional attribution gate, then introduced as a separate continuation
+instead of changing terrain, bilateral weighting, and disturbances at once.
+
+The terrain sequence is:
+
+1. isolated boxes with direction and height variation;
+2. curb-style step-up and step-down lanes;
+3. repeated ascending, descending, and mixed stairs.
+
 ## Reproduce Stage 46
 
 Activate the Isaac Lab Python environment, install `dropbear_walk` editable,

@@ -57,6 +57,66 @@ deterministically validated flat-ground release.
 
 ![Stage 65b low-obstacle training metrics](media/stage65b_obstacle_training_metrics.png)
 
+### Directional obstacle continuation
+
+Stage 66 continues `model_10479.pt` across forward, backward, robot-left,
+robot-right, turn-left, and turn-right box approaches. The 3–14 cm obstacle is
+rotated and placed on the matching approach path; flat retention environments
+cycle through the same six command modes. Knee and step-through shaping use
+equal left/right weights. Mass and contact friction remain randomized, while
+impulse disturbances are deferred until this first directional gate is
+stable.
+
+Reproduce the branch with:
+
+```bash
+DROPBEAR_TRAIN_GPU=0 bash scripts/train_stage66_directional_obstacles.sh
+```
+
+For synchronized three-A100 training, expose the three physical device indices
+as a comma-separated list and set the worker count:
+
+```bash
+DROPBEAR_TRAIN_GPU=0,1,2 \
+DROPBEAR_TRAIN_GPU_COUNT=3 \
+bash scripts/train_stage66_directional_obstacles.sh
+```
+
+Boxes isolate single clearance and landing failures. The intended progression
+after this gate is curb-style step-up/down, then repeated stairs; stairs are
+not mixed into the initial branch so bilateral regressions remain attributable.
+
+### v0.2.1 live-viewer fix
+
+Manual control can remain pinned to the validated Stage 65b actor while the
+upper-right metrics and `TRAIN LIVE` mode follow the active Stage 66 run. This
+prevents a newly written training checkpoint from replacing the manual actor
+mid-episode:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 env_isaaclab/bin/python -u \
+  scripts/play_dropbear_live.py \
+  --actor-base-lin-vel \
+  --viewer-com-control \
+  --viewer-directional-obstacle-terrain \
+  --viewer-disable-pushes \
+  --task Isaac-Dropbear-Velocity-Play-v0 \
+  --checkpoint checkpoints/dropbear_locomotion_v0.2.0/model_10479.pt \
+  --follow-checkpoints logs/rsl_rl/dropbear_velocity/STAGE66_RUN \
+  --pin-manual-policy \
+  --training-live-state /tmp/dropbear_training_live.json \
+  --viewer-command 0.20 \
+  --viewer-fps 50 \
+  --viewer-display-fps 50 \
+  --device cuda:0 \
+  --num_envs 1 \
+  --viz none
+```
+
+The simulation and RTX render stay on the selected CUDA device. The desktop
+window presents consecutive policy frames and uses optical flow only between
+two genuine rendered frames; scene resets are hard cuts.
+
 ## v0.1.0 checkpoint
 
 `model_8745.pt` is the frozen Stage 46 checkpoint. It uses a 58-dimensional
@@ -160,8 +220,10 @@ release springs to zero. At the pad rim, the left/right sectors add yaw toward
 the commanded side while retaining strafe; the top/bottom sectors remain
 straight. Drag anywhere outside the pad to orbit the camera.
 
-The viewer keeps native 960×540 A100 renders at the 50 Hz policy cadence. The
-GT 1030 only presents the completed RGB frames and desktop controls.
+The viewer keeps native 960×540 renders at the 50 Hz policy cadence. The
+display-attached GPU presents the completed RGB frames and desktop controls.
+Simulation, render, and display hardware names are detected at runtime rather
+than hard-coded.
 
 For a live trainer/viewer split, add
 `--live-preview-state /tmp/dropbear_training_live.json` to

@@ -11,8 +11,11 @@ import argparse
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 
+import cv2
+import numpy as np
 from PIL import Image, ImageTk
 
 
@@ -28,8 +31,8 @@ def main() -> int:
     parser.add_argument("--training-live-enabled", action="store_true")
     parser.add_argument("--title", required=True)
     args = parser.parse_args()
-    if not 1.0 <= args.source_fps <= 60.0:
-        parser.error("--source-fps must be between 1 and 60")
+    if not 0.25 <= args.source_fps <= 60.0:
+        parser.error("--source-fps must be between 0.25 and 60")
     if not 10.0 <= args.display_fps <= 60.0:
         parser.error("--display-fps must be between 10 and 60")
 
@@ -429,8 +432,186 @@ def main() -> int:
 
     threading.Thread(target=read_source_frames, daemon=True).start()
     photo_reference: dict[str, ImageTk.PhotoImage | None] = {"image": None}
-    last_frame: dict[str, bytes | None] = {"data": None}
+    transition: dict[str, np.ndarray | float | bool | None] = {
+        "previous": None,
+        "current": None,
+        "displayed": None,
+        "forward_flow": None,
+        "backward_flow": None,
+        "started_at": 0.0,
+        "scene_cut": False,
+    }
+    transition_duration_s = 1.0 / args.source_fps
+    grid_x, grid_y = np.meshgrid(
+        np.arange(args.width, dtype=np.float32),
+        np.arange(args.height, dtype=np.float32),
+    )
     redraw = {"needed": True}
+
+    def estimate_bidirectional_flow(
+        previous: np.ndarray,
+        current: np.ndarray,
+    ) -> tuple[np.ndarray | None, np.ndarray | None, bool]:
+        """Estimate scene motion at half scale and detect discontinuous resets."""
+        small_width = max(160, args.width // 2)
+        small_height = max(90, args.height // 2)
+        previous_gray = cv2.resize(
+            cv2.cvtColor(previous, cv2.COLOR_RGB2GRAY),
+            (small_width, small_height),
+            interpolation=cv2.INTER_AREA,
+        )
+        current_gray = cv2.resize(
+            cv2.cvtColor(current, cv2.COLOR_RGB2GRAY),
+            (small_width, small_height),
+            interpolation=cv2.INTER_AREA,
+        )
+        mean_difference = float(
+            cv2.absdiff(previous_gray, current_gray).mean()
+        )
+        try:
+            estimator = cv2.DISOpticalFlow_create(
+                cv2.DISOPTICAL_FLOW_PRESET_FAST
+            )
+            forward_small = estimator.calc(
+                previous_gray,
+                current_gray,
+                None,
+            )
+            backward_small = estimator.calc(
+                current_gray,
+                previous_gray,
+                None,
+            )
+        except (AttributeError, cv2.error):
+            return None, None, mean_difference > 42.0
+
+        scale_x = args.width / small_width
+        scale_y = args.height / small_height
+        forward = cv2.resize(
+            forward_small,
+            (args.width, args.height),
+            interpolation=cv2.INTER_LINEAR,
+        )
+        backward = cv2.resize(
+            backward_small,
+            (args.width, args.height),
+            interpolation=cv2.INTER_LINEAR,
+        )
+        forward[..., 0] *= scale_x
+        forward[..., 1] *= scale_y
+        backward[..., 0] *= scale_x
+        backward[..., 1] *= scale_y
+        magnitude_95 = float(
+            np.percentile(
+                np.linalg.norm(forward, axis=2),
+                95,
+            )
+        )
+        scene_cut = mean_difference > 42.0 or magnitude_95 > 120.0
+        return forward, backward, scene_cut
+
+    def begin_transition(frame_bytes: bytes) -> None:
+        current = np.frombuffer(frame_bytes, dtype=np.uint8).reshape(
+            args.height,
+            args.width,
+            3,
+        ).copy()
+        # Always interpolate between two genuine RTX frames. Feeding a
+        # synthetic in-between image back into the next flow estimate causes
+        # recursive trails and eventually multiple translucent robots.
+        previous = transition["current"]
+        if not isinstance(previous, np.ndarray):
+            transition["previous"] = current
+            transition["current"] = current
+            transition["displayed"] = current
+            transition["forward_flow"] = None
+            transition["backward_flow"] = None
+            transition["scene_cut"] = True
+            transition["started_at"] = time.perf_counter()
+            return
+        forward, backward, scene_cut = estimate_bidirectional_flow(
+            previous,
+            current,
+        )
+        transition["previous"] = previous
+        transition["current"] = current
+        transition["forward_flow"] = forward
+        transition["backward_flow"] = backward
+        transition["scene_cut"] = scene_cut
+        transition["started_at"] = time.perf_counter()
+
+    def interpolated_frame(now: float) -> np.ndarray | None:
+        previous = transition["previous"]
+        current = transition["current"]
+        if not isinstance(current, np.ndarray):
+            return None
+        if not isinstance(previous, np.ndarray) or bool(
+            transition["scene_cut"]
+        ):
+            return current
+        alpha = min(
+            1.0,
+            max(
+                0.0,
+                (now - float(transition["started_at"]))
+                / transition_duration_s,
+            ),
+        )
+        forward = transition["forward_flow"]
+        backward = transition["backward_flow"]
+        if (
+            alpha >= 1.0
+            or not isinstance(forward, np.ndarray)
+            or not isinstance(backward, np.ndarray)
+        ):
+            return current
+
+        previous_map_x = grid_x - alpha * forward[..., 0]
+        previous_map_y = grid_y - alpha * forward[..., 1]
+        current_map_x = grid_x - (1.0 - alpha) * backward[..., 0]
+        current_map_y = grid_y - (1.0 - alpha) * backward[..., 1]
+        previous_warped = cv2.remap(
+            previous,
+            previous_map_x,
+            previous_map_y,
+            cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+        current_warped = cv2.remap(
+            current,
+            current_map_x,
+            current_map_y,
+            cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+        blended = cv2.addWeighted(
+            previous_warped,
+            1.0 - alpha,
+            current_warped,
+            alpha,
+            0.0,
+        )
+
+        # HUD text and the loss plot are semantic overlays, not scene
+        # geometry. Keep them crisp instead of optical-flow warping glyphs.
+        left_width = min(args.width, round(args.width * 0.38))
+        left_height = min(args.height, round(args.height * 0.72))
+        right_start = max(0, round(args.width * 0.60))
+        top_height = min(args.height, round(args.height * 0.22))
+        graph_start_y = max(0, round(args.height * 0.76))
+        blended[:left_height, :left_width] = current[
+            :left_height,
+            :left_width,
+        ]
+        blended[:top_height, right_start:] = current[
+            :top_height,
+            right_start:,
+        ]
+        blended[graph_start_y:, right_start:] = current[
+            graph_start_y:,
+            right_start:,
+        ]
+        return blended
 
     def on_resize(event: tk.Event) -> None:
         if event.widget is not canvas:
@@ -451,16 +632,35 @@ def main() -> int:
             except queue.Empty:
                 break
         if newest is not None:
-            last_frame["data"] = newest
+            begin_transition(newest)
             redraw["needed"] = True
-        if redraw["needed"] and last_frame["data"] is not None:
+        current = transition["current"]
+        if isinstance(current, np.ndarray):
+            transition_alpha = min(
+                1.0,
+                max(
+                    0.0,
+                    (
+                        time.perf_counter()
+                        - float(transition["started_at"])
+                    )
+                    / transition_duration_s,
+                ),
+            )
+            if transition_alpha < 1.0:
+                redraw["needed"] = True
+        if redraw["needed"] and isinstance(current, np.ndarray):
             canvas_width = max(canvas.winfo_width(), 1)
             canvas_height = max(canvas.winfo_height(), 1)
-            image = Image.frombytes(
-                "RGB",
-                (args.width, args.height),
-                last_frame["data"],
-            )
+            display_frame = interpolated_frame(time.perf_counter())
+            if display_frame is None:
+                root.after(
+                    max(1, round(1000.0 / args.display_fps)),
+                    refresh,
+                )
+                return
+            transition["displayed"] = display_frame
+            image = Image.fromarray(display_frame, mode="RGB")
             scale = min(
                 canvas_width / args.width,
                 canvas_height / args.height,

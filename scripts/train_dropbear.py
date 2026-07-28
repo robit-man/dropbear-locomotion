@@ -892,6 +892,17 @@ if plane_only:
 obstacle_terrain = "--obstacle-terrain" in sys.argv
 if obstacle_terrain:
     sys.argv.remove("--obstacle-terrain")
+directional_obstacle_terrain = (
+    "--directional-obstacle-terrain" in sys.argv
+)
+if directional_obstacle_terrain:
+    sys.argv.remove("--directional-obstacle-terrain")
+directional_obstacle_speed = _pop_float_arg(
+    "--directional-obstacle-speed"
+)
+directional_turn_yaw_rate = _pop_float_arg(
+    "--directional-turn-yaw-rate"
+)
 terrain_height_scan = "--terrain-height-scan" in sys.argv
 if terrain_height_scan:
     sys.argv.remove("--terrain-height-scan")
@@ -1883,18 +1894,67 @@ if adapt_base_lin_vel_checkpoint:
             "--adapt-base-lin-vel-checkpoint requires --warm-start-std "
             "because the old optimizer moments are shape-incompatible"
         )
-if obstacle_terrain:
+if obstacle_terrain and directional_obstacle_terrain:
+    raise ValueError(
+        "--obstacle-terrain conflicts with "
+        "--directional-obstacle-terrain"
+    )
+if directional_obstacle_terrain:
+    if plane_only:
+        raise ValueError(
+            "--directional-obstacle-terrain conflicts with --plane-only"
+        )
+    speed = (
+        0.20
+        if directional_obstacle_speed is None
+        else directional_obstacle_speed
+    )
+    turn_rate = (
+        0.20
+        if directional_turn_yaw_rate is None
+        else directional_turn_yaw_rate
+    )
+    if not 0.05 <= speed <= 1.0:
+        raise ValueError(
+            "--directional-obstacle-speed must be within [0.05, 1.0]"
+        )
+    if not 0.05 <= turn_rate <= 1.5:
+        raise ValueError(
+            "--directional-turn-yaw-rate must be within [0.05, 1.5]"
+        )
+    os.environ["DROPBEAR_DIRECTIONAL_OBSTACLE_TERRAIN"] = "1"
+    os.environ["DROPBEAR_DIRECTIONAL_OBSTACLE_COMMANDS"] = "1"
+    os.environ["DROPBEAR_DIRECTIONAL_OBSTACLE_SPEED"] = f"{speed:g}"
+    os.environ["DROPBEAR_DIRECTIONAL_TURN_YAW_RATE"] = f"{turn_rate:g}"
+    os.environ["DROPBEAR_TERRAIN_HEIGHT_SCAN"] = "1"
+elif obstacle_terrain:
     if plane_only:
         raise ValueError("--obstacle-terrain conflicts with --plane-only")
     os.environ["DROPBEAR_OBSTACLE_TERRAIN"] = "1"
     os.environ["DROPBEAR_TERRAIN_HEIGHT_SCAN"] = "1"
 elif terrain_height_scan:
     os.environ["DROPBEAR_TERRAIN_HEIGHT_SCAN"] = "1"
+if not directional_obstacle_terrain:
+    if directional_obstacle_speed is not None:
+        raise ValueError(
+            "--directional-obstacle-speed requires "
+            "--directional-obstacle-terrain"
+        )
+    if directional_turn_yaw_rate is not None:
+        raise ValueError(
+            "--directional-turn-yaw-rate requires "
+            "--directional-obstacle-terrain"
+        )
 if adapt_terrain_scan_checkpoint:
-    if not (obstacle_terrain or terrain_height_scan):
+    if not (
+        obstacle_terrain
+        or directional_obstacle_terrain
+        or terrain_height_scan
+    ):
         raise ValueError(
             "--adapt-terrain-scan-checkpoint requires "
-            "--obstacle-terrain or --terrain-height-scan"
+            "--obstacle-terrain, --directional-obstacle-terrain, "
+            "or --terrain-height-scan"
         )
     if warm_start_std is None:
         raise ValueError(
@@ -2038,7 +2098,10 @@ if actor_update_scale is not None:
     _enable_actor_update_scale(actor_update_scale)
 if live_preview_env is not None and live_preview_state is None:
     raise ValueError("--live-preview-env requires --live-preview-state")
-if live_preview_state is not None:
+if (
+    live_preview_state is not None
+    and int(os.environ.get("RANK", "0")) == 0
+):
     _enable_live_training_preview(
         Path(live_preview_state),
         live_preview_env,
