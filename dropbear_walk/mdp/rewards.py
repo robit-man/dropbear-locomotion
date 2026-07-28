@@ -19,6 +19,7 @@ These layer on top of Isaac Lab's stock velocity-env rewards. In particular:
 """
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import torch
@@ -327,6 +328,7 @@ def foot_phase_velocity_tracking_exp(
     swing_speed_factor: float,
     forward_std: float,
     lateral_std: float,
+    balance_mix: float,
     command_name: str,
     asset_cfg: SceneEntityCfg,
 ) -> torch.Tensor:
@@ -342,6 +344,7 @@ def foot_phase_velocity_tracking_exp(
         or swing_speed_factor <= 0.0
         or forward_std <= 0.0
         or lateral_std <= 0.0
+        or not 0.0 <= balance_mix <= 1.0
     ):
         raise ValueError("Invalid phase-foot velocity tracking parameters")
 
@@ -417,9 +420,560 @@ def foot_phase_velocity_tracking_exp(
     error += torch.square(
         (leg_velocity_yaw[:, :, 1] - target_lateral) / lateral_std
     )
-    per_leg = torch.exp(-error)
+    # A reciprocal quadratic retains a correction signal for the weak leg
+    # even when its inherited motion is far from the phase target.  The old
+    # exp(-error) kernel saturated near zero precisely for the idle left leg.
+    per_leg = torch.reciprocal(1.0 + error)
+    # A hard minimum routes almost all gradient through whichever leg is
+    # currently worse. In the inherited step-to gait that was usually the
+    # active right leg, so the idle left leg received essentially no direct
+    # correction. The joint reciprocal is the harmonic mean of the per-leg
+    # scores: it remains bottleneck-sensitive while differentiating through
+    # both legs every step.
+    joint_reciprocal = torch.reciprocal(
+        1.0 + torch.mean(error, dim=1)
+    )
+    score = (
+        (1.0 - balance_mix) * torch.mean(per_leg, dim=1)
+        + balance_mix * joint_reciprocal
+    )
     walking = torch.norm(command[:, :2], dim=1) >= 0.1
-    return torch.mean(per_leg, dim=1) * walking.float()
+    return score * walking.float()
+
+
+def alternating_knee_tracking_exp(
+    env: "ManagerBasedRLEnv",
+    period: float,
+    offset: list[float],
+    stance_threshold: float,
+    reference_speed: float,
+    stance_offset: float,
+    swing_bend_offset_at_reference: float,
+    stance_std: float,
+    swing_std: float,
+    balance_mix: float,
+    swing_focus_mix: float,
+    leg_weights: list[float],
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+) -> torch.Tensor:
+    """Reward symmetric, phase-locked knee bend and stance-leg extension.
+
+    Both knees share the same target waveform, shifted by half a gait cycle.
+    The swing target rises smoothly from the default knee angle, reaches peak
+    flexion at mid-swing, then returns to the extended stance target before
+    touchdown.  The stance offset is relative to the USD default because the
+    mechanically locked walking leg is straighter than the spawn pose.  This
+    explicitly rewards bend *and* pre-contact lock instead of allowing one
+    nearly straight leg to collect an averaged gait reward.
+    """
+    if (
+        period <= 0.0
+        or len(offset) != 2
+        or not 0.0 < stance_threshold < 1.0
+        or reference_speed <= 0.0
+        or swing_bend_offset_at_reference < 0.0
+        or stance_std <= 0.0
+        or swing_std <= 0.0
+        or not 0.0 <= balance_mix <= 1.0
+        or not 0.0 <= swing_focus_mix <= 1.0
+        or len(leg_weights) != 2
+        or min(leg_weights) < 0.0
+        or sum(leg_weights) <= 0.0
+    ):
+        raise ValueError("Invalid alternating-knee tracking parameters")
+
+    asset: Articulation = env.scene[asset_cfg.name]
+    knee_pos = _t(asset.data.joint_pos)[:, asset_cfg.joint_ids]
+    default_knee_pos = _t(asset.data.default_joint_pos)[
+        :, asset_cfg.joint_ids
+    ]
+    if knee_pos.shape[1] != 2:
+        raise ValueError(
+            "Alternating-knee tracking requires exactly two ordered knees"
+        )
+
+    global_phase = (
+        (
+            env.episode_length_buf.to(knee_pos.dtype)
+            * env.step_dt
+        )
+        % period
+        / period
+    ).unsqueeze(1)
+    phase_offsets = torch.as_tensor(
+        offset,
+        dtype=knee_pos.dtype,
+        device=knee_pos.device,
+    ).unsqueeze(0)
+    leg_phase = (global_phase + phase_offsets) % 1.0
+    is_swing = leg_phase >= stance_threshold
+    swing_progress = torch.clamp(
+        (leg_phase - stance_threshold) / (1.0 - stance_threshold),
+        min=0.0,
+        max=1.0,
+    )
+    # Zero bend at liftoff/touchdown, maximum bend at mid-swing.
+    swing_profile = torch.sin(torch.pi * swing_progress)
+
+    command = env.command_manager.get_command(command_name)
+    command_speed = torch.norm(command[:, :2], dim=1, keepdim=True)
+    bend_scale = torch.clamp(
+        command_speed / reference_speed,
+        min=0.0,
+        max=1.25,
+    )
+    bend_offset = (
+        swing_bend_offset_at_reference
+        * bend_scale
+        * swing_profile
+        * is_swing.float()
+    )
+    target = default_knee_pos + stance_offset + bend_offset
+    std = torch.where(
+        is_swing,
+        torch.full_like(knee_pos, swing_std),
+        torch.full_like(knee_pos, stance_std),
+    )
+    # Keep a usable gradient for the inherited asymmetric gait.  The old
+    # exponential kernel was effectively flat for whichever knee was far
+    # from its phase target, allowing the already-active leg to dominate.
+    normalized_error_sq = torch.square((knee_pos - target) / std)
+    per_leg = torch.reciprocal(1.0 + normalized_error_sq)
+    weights = torch.as_tensor(
+        leg_weights,
+        dtype=knee_pos.dtype,
+        device=knee_pos.device,
+    ).unsqueeze(0)
+    weight_sum = torch.sum(weights)
+    joint_reciprocal = torch.reciprocal(
+        1.0
+        + torch.sum(normalized_error_sq * weights, dim=1) / weight_sum
+    )
+    score = (
+        (1.0 - balance_mix)
+        * torch.sum(per_leg * weights, dim=1)
+        / weight_sum
+        + balance_mix * joint_reciprocal
+    )
+    # A phase-averaged knee target can be exploited by holding a weak leg
+    # nearly straight: the easy stance portion then dominates its return and
+    # dilutes the gradient from the shorter swing interval.  Optionally route
+    # the term through swing samples only, while retaining the legacy
+    # phase-averaged behavior at the default zero mix.
+    active_swing_weights = weights * is_swing.float()
+    active_swing_weight_sum = torch.sum(active_swing_weights, dim=1)
+    swing_score = torch.sum(
+        per_leg * active_swing_weights,
+        dim=1,
+    ) / torch.clamp(active_swing_weight_sum, min=1.0)
+    swing_score *= (active_swing_weight_sum > 0.0).float()
+    score = (
+        (1.0 - swing_focus_mix) * score
+        + swing_focus_mix * swing_score
+    )
+    return score * (command_speed.squeeze(1) >= 0.1).float()
+
+
+def alternating_step_through_exp(
+    env: "ManagerBasedRLEnv",
+    period: float,
+    offset: list[float],
+    stance_threshold: float,
+    reference_speed: float,
+    step_length_at_reference: float,
+    step_length_std: float,
+    leg_weights: list[float],
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+) -> torch.Tensor:
+    """Reward each swing foot following a full step-through trajectory.
+
+    This distinguishes an efficient alternating gait from a ``step-to`` gait
+    where one foot advances and the other repeatedly meets it toe-to-toe.  The
+    term is enabled only for forward/backward-dominant commands; forcing feet
+    to overtake each other during lateral strafing would encourage anatomical
+    crossing.
+    """
+    if (
+        period <= 0.0
+        or len(offset) != 2
+        or not 0.0 < stance_threshold < 1.0
+        or reference_speed <= 0.0
+        or step_length_at_reference <= 0.0
+        or step_length_std <= 0.0
+        or len(leg_weights) != 2
+        or min(leg_weights) < 0.0
+        or sum(leg_weights) <= 0.0
+    ):
+        raise ValueError("Invalid alternating step-through parameters")
+
+    asset: Articulation = env.scene[asset_cfg.name]
+    foot_pos_w = _t(asset.data.body_pos_w)[:, asset_cfg.body_ids, :]
+    if foot_pos_w.shape[1] != 2:
+        raise ValueError(
+            "Alternating step-through requires two ordered distal feet"
+        )
+    root_pos_w = _t(asset.data.root_pos_w)
+    yaw_rotation = yaw_quat(_t(asset.data.root_quat_w))
+    relative_w = foot_pos_w - root_pos_w.unsqueeze(1)
+    foot_yaw = torch.stack(
+        [
+            quat_apply_inverse(yaw_rotation, relative_w[:, index, :])
+            for index in range(2)
+        ],
+        dim=1,
+    )
+
+    global_phase = (
+        (
+            env.episode_length_buf.to(foot_yaw.dtype)
+            * env.step_dt
+        )
+        % period
+        / period
+    ).unsqueeze(1)
+    phase_offsets = torch.as_tensor(
+        offset,
+        dtype=foot_yaw.dtype,
+        device=foot_yaw.device,
+    ).unsqueeze(0)
+    leg_phase = (global_phase + phase_offsets) % 1.0
+    is_swing = leg_phase >= stance_threshold
+    swing_progress = torch.clamp(
+        (leg_phase - stance_threshold) / (1.0 - stance_threshold),
+        min=0.0,
+        max=1.0,
+    )
+    command_xy = env.command_manager.get_command(command_name)[:, :2]
+    forward_speed = command_xy[:, 0]
+    forward_dominant = (
+        (torch.abs(forward_speed) >= 0.1)
+        & (torch.abs(forward_speed) >= torch.abs(command_xy[:, 1]))
+    )
+    travel_sign = torch.where(
+        forward_speed >= 0.0,
+        torch.ones_like(forward_speed),
+        -torch.ones_like(forward_speed),
+    )
+    target_step = step_length_at_reference * torch.clamp(
+        torch.abs(forward_speed) / reference_speed,
+        min=0.25,
+        max=1.5,
+    )
+
+    # A complete step-through swing starts behind the stance foot, passes it
+    # near mid-swing, and lands ahead. This cosine reference is dense over the
+    # entire swing and cannot be satisfied by merely bringing the trailing
+    # foot toe-to-toe at touchdown.
+    target_advance = (
+        -torch.cos(torch.pi * swing_progress)
+        * target_step.unsqueeze(1)
+    )
+    weights = torch.as_tensor(
+        leg_weights,
+        dtype=foot_yaw.dtype,
+        device=foot_yaw.device,
+    ).unsqueeze(0)
+    per_leg = []
+    for swing_leg, stance_leg in ((0, 1), (1, 0)):
+        advance = travel_sign * (
+            foot_yaw[:, swing_leg, 0] - foot_yaw[:, stance_leg, 0]
+        )
+        error_sq = torch.square(
+            (advance - target_advance[:, swing_leg]) / step_length_std
+        )
+        per_leg.append(
+            torch.reciprocal(1.0 + error_sq)
+            * is_swing[:, swing_leg].float()
+        )
+    active = torch.sum(is_swing.float() * weights, dim=1)
+    score = torch.sum(
+        torch.stack(per_leg, dim=1) * weights,
+        dim=1,
+    ) / torch.clamp(
+        active,
+        min=1.0,
+    )
+    return score * forward_dominant.float()
+
+
+def bilateral_step_progress_exp(
+    env: "ManagerBasedRLEnv",
+    period: float,
+    offset: list[float],
+    stance_threshold: float,
+    late_swing_phase_start: float,
+    minimum_pass_distance: float,
+    pass_distance_std: float,
+    knee_stance_offset: float,
+    minimum_swing_bend: float,
+    knee_bend_std: float,
+    velocity_std: float,
+    bilateral_mix: float,
+    command_name: str,
+    foot_asset_cfg: SceneEntityCfg,
+    knee_asset_cfg: SceneEntityCfg,
+) -> torch.Tensor:
+    """Reward commanded progress only after both legs complete a real step.
+
+    The inherited policy exploits independently averaged gait terms by taking
+    a full left step and then bringing the right foot merely toe-to-toe.  This
+    term remembers the most recent swing quality for each leg.  A swing counts
+    only when its foot passes the stance foot *and* its knee flexes above the
+    mechanically useful minimum.  The dominant geometric-mean component then
+    makes the commanded-velocity reward collapse when either half-cycle is
+    missing, while a small arithmetic component preserves a learning signal
+    for improving the weaker leg.
+    """
+    if (
+        period <= 0.0
+        or len(offset) != 2
+        or not 0.0 < stance_threshold < 1.0
+        or not stance_threshold < late_swing_phase_start < 1.0
+        or minimum_pass_distance < 0.0
+        or pass_distance_std <= 0.0
+        or minimum_swing_bend < 0.0
+        or knee_bend_std <= 0.0
+        or velocity_std <= 0.0
+        or not 0.0 <= bilateral_mix <= 1.0
+    ):
+        raise ValueError("Invalid bilateral step-progress parameters")
+
+    asset: Articulation = env.scene[foot_asset_cfg.name]
+    foot_pos_w = _t(asset.data.body_pos_w)[:, foot_asset_cfg.body_ids, :]
+    knee_pos = _t(asset.data.joint_pos)[:, knee_asset_cfg.joint_ids]
+    default_knee_pos = _t(asset.data.default_joint_pos)[
+        :, knee_asset_cfg.joint_ids
+    ]
+    if foot_pos_w.shape[1] != 2 or knee_pos.shape[1] != 2:
+        raise ValueError(
+            "Bilateral step progress requires two ordered feet and knees"
+        )
+
+    root_pos_w = _t(asset.data.root_pos_w)
+    yaw_rotation = yaw_quat(_t(asset.data.root_quat_w))
+    relative_w = foot_pos_w - root_pos_w.unsqueeze(1)
+    foot_yaw = torch.stack(
+        [
+            quat_apply_inverse(yaw_rotation, relative_w[:, index, :])
+            for index in range(2)
+        ],
+        dim=1,
+    )
+    root_velocity_yaw = quat_apply_inverse(
+        yaw_rotation,
+        _t(asset.data.root_lin_vel_w),
+    )
+
+    global_phase = (
+        (
+            env.episode_length_buf.to(foot_yaw.dtype)
+            * env.step_dt
+        )
+        % period
+        / period
+    ).unsqueeze(1)
+    phase_offsets = torch.as_tensor(
+        offset,
+        dtype=foot_yaw.dtype,
+        device=foot_yaw.device,
+    ).unsqueeze(0)
+    leg_phase = (global_phase + phase_offsets) % 1.0
+    is_swing = leg_phase >= stance_threshold
+    swing_progress = torch.clamp(
+        (leg_phase - stance_threshold) / (1.0 - stance_threshold),
+        min=0.0,
+        max=1.0,
+    )
+
+    state_name = "_dropbear_bilateral_step_progress_state"
+    state = getattr(env, state_name, None)
+    if (
+        state is None
+        or state["last_quality"].shape != knee_pos.shape
+        or state["last_quality"].device != knee_pos.device
+    ):
+        state = {
+            "last_quality": torch.zeros_like(knee_pos),
+            "peak_knee": torch.zeros_like(knee_pos),
+            "was_swing": torch.zeros_like(is_swing),
+        }
+        setattr(env, state_name, state)
+
+    reset = env.episode_length_buf <= 1
+    state["last_quality"][reset] = 0.0
+    state["peak_knee"][reset] = 0.0
+    state["was_swing"][reset] = False
+
+    swing_start = is_swing & ~state["was_swing"]
+    state["peak_knee"][swing_start] = 0.0
+    minimum_knee = (
+        default_knee_pos + knee_stance_offset + minimum_swing_bend
+    )
+    knee_score = torch.sigmoid(
+        (knee_pos - minimum_knee) / knee_bend_std
+    )
+    state["peak_knee"] = torch.where(
+        is_swing,
+        torch.maximum(state["peak_knee"], knee_score),
+        state["peak_knee"],
+    )
+
+    command_xy = env.command_manager.get_command(command_name)[:, :2]
+    forward_speed = command_xy[:, 0]
+    forward_dominant = (
+        (torch.abs(forward_speed) >= 0.1)
+        & (torch.abs(forward_speed) >= torch.abs(command_xy[:, 1]))
+    )
+    travel_sign = torch.where(
+        forward_speed >= 0.0,
+        torch.ones_like(forward_speed),
+        -torch.ones_like(forward_speed),
+    )
+    late_swing = is_swing & (
+        swing_progress >= late_swing_phase_start
+    )
+    for swing_leg, stance_leg in ((0, 1), (1, 0)):
+        advance = travel_sign * (
+            foot_yaw[:, swing_leg, 0] - foot_yaw[:, stance_leg, 0]
+        )
+        pass_score = torch.sigmoid(
+            (advance - minimum_pass_distance) / pass_distance_std
+        )
+        quality = pass_score * state["peak_knee"][:, swing_leg]
+        update = late_swing[:, swing_leg] & forward_dominant
+        state["last_quality"][:, swing_leg] = torch.where(
+            update,
+            quality,
+            state["last_quality"][:, swing_leg],
+        )
+    state["was_swing"] = is_swing.clone()
+
+    per_leg_quality = state["last_quality"]
+    bilateral_quality = torch.sqrt(
+        torch.clamp(
+            per_leg_quality[:, 0] * per_leg_quality[:, 1],
+            min=0.0,
+        )
+    )
+    shaped_quality = (
+        bilateral_mix * bilateral_quality
+        + (1.0 - bilateral_mix) * torch.mean(per_leg_quality, dim=1)
+    )
+    velocity_error = torch.sum(
+        torch.square(
+            (root_velocity_yaw[:, :2] - command_xy) / velocity_std
+        ),
+        dim=1,
+    )
+    velocity_score = torch.exp(-velocity_error)
+    return velocity_score * shaped_quality * forward_dominant.float()
+
+
+def anticipatory_foot_placement_exp(
+    env: "ManagerBasedRLEnv",
+    period: float,
+    offset: list[float],
+    stance_threshold: float,
+    nominal_forward_center: float,
+    nominal_lateral_center: float,
+    nominal_half_width: float,
+    command_lead_time: float,
+    forward_std: float,
+    lateral_std: float,
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+) -> torch.Tensor:
+    """Reward swing feet reaching ahead of the commanded COM trajectory.
+
+    The target begins at each foot's anatomical side and moves toward the
+    commanded planar trajectory through swing.  At touchdown, both target
+    placements retain the requested stance width, preventing a fast lateral
+    command from being satisfied by crossing one foot through the other.
+    """
+    if (
+        period <= 0.0
+        or len(offset) != 2
+        or not 0.0 < stance_threshold < 1.0
+        or nominal_half_width <= 0.0
+        or command_lead_time < 0.0
+        or forward_std <= 0.0
+        or lateral_std <= 0.0
+    ):
+        raise ValueError("Invalid anticipatory foot-placement parameters")
+
+    asset: Articulation = env.scene[asset_cfg.name]
+    foot_pos_w = _t(asset.data.body_pos_w)[:, asset_cfg.body_ids, :]
+    if foot_pos_w.shape[1] != 2:
+        raise ValueError(
+            "Anticipatory foot placement requires two ordered distal feet"
+        )
+    root_pos_w = _t(asset.data.root_pos_w)
+    root_quat_w = _t(asset.data.root_quat_w)
+    yaw_rotation = yaw_quat(root_quat_w)
+    foot_relative_w = foot_pos_w - root_pos_w.unsqueeze(1)
+    foot_relative_yaw = torch.stack(
+        [
+            quat_apply_inverse(
+                yaw_rotation,
+                foot_relative_w[:, leg_index, :],
+            )
+            for leg_index in range(2)
+        ],
+        dim=1,
+    )
+
+    global_phase = (
+        (
+            env.episode_length_buf.to(foot_relative_yaw.dtype)
+            * env.step_dt
+        )
+        % period
+        / period
+    ).unsqueeze(1)
+    phase_offsets = torch.as_tensor(
+        offset,
+        dtype=foot_relative_yaw.dtype,
+        device=foot_relative_yaw.device,
+    ).unsqueeze(0)
+    leg_phase = (global_phase + phase_offsets) % 1.0
+    is_swing = leg_phase >= stance_threshold
+    swing_progress = torch.clamp(
+        (leg_phase - stance_threshold) / (1.0 - stance_threshold),
+        min=0.0,
+        max=1.0,
+    )
+    reach = torch.sin(0.5 * torch.pi * swing_progress)
+
+    command_xy = env.command_manager.get_command(command_name)[:, :2]
+    target_forward = nominal_forward_center + (
+        command_lead_time * command_xy[:, 0].unsqueeze(1) * reach
+    )
+    anatomical_lateral = torch.tensor(
+        [nominal_half_width, -nominal_half_width],
+        dtype=foot_relative_yaw.dtype,
+        device=foot_relative_yaw.device,
+    ).unsqueeze(0)
+    target_lateral = nominal_lateral_center + anatomical_lateral + (
+        command_lead_time * command_xy[:, 1].unsqueeze(1) * reach
+    )
+    error = torch.square(
+        (foot_relative_yaw[:, :, 0] - target_forward) / forward_std
+    )
+    error += torch.square(
+        (foot_relative_yaw[:, :, 1] - target_lateral) / lateral_std
+    )
+    # Keep placement shaping dense for large inherited errors.  An exponential
+    # of this normalized 2-D error was effectively zero before the first
+    # useful lateral step and therefore could not teach that step.
+    per_leg = torch.reciprocal(1.0 + error) * is_swing.float()
+    score = torch.sum(per_leg, dim=1) / torch.clamp(
+        torch.sum(is_swing.float(), dim=1),
+        min=1.0,
+    )
+    walking = torch.norm(command_xy, dim=1) >= 0.1
+    return score * walking.float()
 
 
 # -----------------------------------------------------------------------------
@@ -926,6 +1480,289 @@ def feet_gait(
         )
         reward = reward * (cmd_norm > 0.1).float()
     return reward
+
+
+def bilateral_contact_timing_l2(
+    env: "ManagerBasedRLEnv",
+    horizon_s: float,
+    warmup_s: float,
+    minimum_air_time_s: float,
+    duty_std: float,
+    touchdown_rate_std_hz: float,
+    stride_interval_std_s: float,
+    flight_time_std_s: float,
+    command_name: str,
+    sensor_cfg: SceneEntityCfg,
+) -> torch.Tensor:
+    """Penalize persistent left/right contact-cadence asymmetry.
+
+    Position-only gait rewards can still admit a step-to shuffle: one foot
+    advances while the other remains loaded or is dragged forward.  This
+    stateful term observes several cycles and compares the two legs' filtered
+    contact duty factors, touchdown rates, and same-leg stride intervals.
+    Brief reset/contact transients are excluded by the warm-up and minimum
+    airborne-time gates.
+
+    Multi-body feet are reduced to two ordered leg contacts in the same way as
+    :func:`feet_gait`.
+    """
+    if (
+        horizon_s <= 0.0
+        or warmup_s < 0.0
+        or minimum_air_time_s < 0.0
+        or duty_std <= 0.0
+        or touchdown_rate_std_hz <= 0.0
+        or stride_interval_std_s <= 0.0
+        or flight_time_std_s <= 0.0
+    ):
+        raise ValueError("Invalid bilateral contact-timing parameters")
+
+    contact_sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
+    body_contact = (
+        _t(contact_sensor.data.current_contact_time)[:, sensor_cfg.body_ids] > 0
+    )
+    if body_contact.shape[1] < 2:
+        raise ValueError(
+            "Bilateral contact timing requires at least two ordered foot bodies"
+        )
+    split = body_contact.shape[1] // 2
+    leg_contact = torch.stack(
+        (
+            body_contact[:, :split].any(dim=1),
+            body_contact[:, split:].any(dim=1),
+        ),
+        dim=1,
+    )
+
+    state_name = "_dropbear_bilateral_contact_timing_state"
+    state = getattr(env, state_name, None)
+    if (
+        state is None
+        or state["contact_duty"].shape != leg_contact.shape
+        or state["contact_duty"].device != leg_contact.device
+    ):
+        state = {
+            "contact_duty": torch.zeros_like(leg_contact, dtype=torch.float),
+            "touchdown_rate": torch.zeros_like(
+                leg_contact, dtype=torch.float
+            ),
+            "was_contact": torch.zeros_like(leg_contact),
+            "air_time": torch.zeros_like(leg_contact, dtype=torch.float),
+            "last_touchdown_time": torch.full_like(
+                leg_contact,
+                -1.0,
+                dtype=torch.float,
+            ),
+            "stride_interval": torch.zeros_like(
+                leg_contact, dtype=torch.float
+            ),
+            "stride_interval_valid": torch.zeros_like(leg_contact),
+            "flight_time": torch.zeros_like(
+                leg_contact, dtype=torch.float
+            ),
+            "flight_time_valid": torch.zeros_like(leg_contact),
+        }
+        setattr(env, state_name, state)
+
+    reset = env.episode_length_buf <= 1
+    for name in (
+        "contact_duty",
+        "touchdown_rate",
+        "air_time",
+        "stride_interval",
+        "flight_time",
+    ):
+        state[name][reset] = 0.0
+    state["was_contact"][reset] = leg_contact[reset]
+    state["last_touchdown_time"][reset] = -1.0
+    state["stride_interval_valid"][reset] = False
+    state["flight_time_valid"][reset] = False
+
+    touchdown = (
+        leg_contact
+        & ~state["was_contact"]
+        & (state["air_time"] >= minimum_air_time_s)
+    )
+    episode_time = (
+        env.episode_length_buf.to(state["contact_duty"].dtype) * env.step_dt
+    ).unsqueeze(1)
+
+    previous_touchdown_valid = state["last_touchdown_time"] >= 0.0
+    new_interval = episode_time - state["last_touchdown_time"]
+    interval_update = touchdown & previous_touchdown_valid
+    # A slower interval EMA prevents one irregular recovery step from
+    # dominating the long-horizon cadence comparison.
+    event_mix = min(1.0, env.step_dt / horizon_s * 8.0)
+    initialized_interval = torch.where(
+        state["stride_interval_valid"],
+        state["stride_interval"]
+        + event_mix * (new_interval - state["stride_interval"]),
+        new_interval,
+    )
+    state["stride_interval"] = torch.where(
+        interval_update,
+        initialized_interval,
+        state["stride_interval"],
+    )
+    state["stride_interval_valid"] |= interval_update
+    initialized_flight = torch.where(
+        state["flight_time_valid"],
+        state["flight_time"]
+        + event_mix * (state["air_time"] - state["flight_time"]),
+        state["air_time"],
+    )
+    state["flight_time"] = torch.where(
+        touchdown,
+        initialized_flight,
+        state["flight_time"],
+    )
+    state["flight_time_valid"] |= touchdown
+    state["last_touchdown_time"] = torch.where(
+        touchdown,
+        episode_time.expand_as(state["last_touchdown_time"]),
+        state["last_touchdown_time"],
+    )
+
+    decay = math.exp(-env.step_dt / horizon_s)
+    update_mix = 1.0 - decay
+    state["contact_duty"].lerp_(leg_contact.float(), update_mix)
+    touchdown_rate_sample = touchdown.float() / env.step_dt
+    state["touchdown_rate"].lerp_(touchdown_rate_sample, update_mix)
+    state["air_time"] = torch.where(
+        leg_contact,
+        torch.zeros_like(state["air_time"]),
+        state["air_time"] + env.step_dt,
+    )
+    state["was_contact"] = leg_contact.clone()
+
+    duty_error = torch.square(
+        (state["contact_duty"][:, 0] - state["contact_duty"][:, 1])
+        / duty_std
+    )
+    rate_error = torch.square(
+        (state["touchdown_rate"][:, 0] - state["touchdown_rate"][:, 1])
+        / touchdown_rate_std_hz
+    )
+    both_intervals_valid = torch.all(
+        state["stride_interval_valid"], dim=1
+    )
+    one_interval_missing = torch.logical_xor(
+        state["stride_interval_valid"][:, 0],
+        state["stride_interval_valid"][:, 1],
+    )
+    interval_error = torch.square(
+        (
+            state["stride_interval"][:, 0]
+            - state["stride_interval"][:, 1]
+        )
+        / stride_interval_std_s
+    )
+    interval_error *= both_intervals_valid.float()
+    # Once one leg has completed two valid touchdowns, the other leg not
+    # doing so is itself evidence of the dragged-foot failure mode.
+    interval_error += one_interval_missing.float()
+    both_flights_valid = torch.all(state["flight_time_valid"], dim=1)
+    one_flight_missing = torch.logical_xor(
+        state["flight_time_valid"][:, 0],
+        state["flight_time_valid"][:, 1],
+    )
+    flight_error = torch.square(
+        (state["flight_time"][:, 0] - state["flight_time"][:, 1])
+        / flight_time_std_s
+    )
+    flight_error *= both_flights_valid.float()
+    flight_error += one_flight_missing.float()
+
+    command_speed = torch.norm(
+        env.command_manager.get_command(command_name)[:, :2], dim=1
+    )
+    ready = episode_time.squeeze(1) >= warmup_s
+    walking = command_speed >= 0.1
+    # Compress large outliers without a hard ceiling.  A hard clamp made the
+    # gradient exactly zero for the most asymmetric step-to gaits, which are
+    # the policies this term must correct.  log1p remains quadratic close to
+    # the target and keeps a useful, bounded-slope gradient for large errors.
+    robust_error = (
+        torch.log1p(duty_error)
+        + torch.log1p(rate_error)
+        + torch.log1p(interval_error)
+        + torch.log1p(flight_error)
+    )
+    return robust_error * ready.float() * walking.float()
+
+
+def torso_roll_pendulum_l2(
+    env: "ManagerBasedRLEnv",
+    period: float,
+    target_amplitude: float,
+    tracking_std: float,
+    bias_horizon_s: float,
+    bias_std: float,
+    warmup_s: float,
+    command_name: str,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Penalize static lateral lean and shape balanced gait-phase sway.
+
+    Flat-orientation penalties constrain roll magnitude but can leave a
+    persistent one-sided bias.  This term combines a small sinusoidal
+    left/right roll reference with a long-horizon zero-mean constraint.  The
+    reference peaks near the middle of each alternating single-support phase,
+    producing pendulum-like COM transfer without rewarding large rocking.
+    """
+    if (
+        period <= 0.0
+        or abs(target_amplitude) > 0.5
+        or tracking_std <= 0.0
+        or bias_horizon_s <= 0.0
+        or bias_std <= 0.0
+        or warmup_s < 0.0
+    ):
+        raise ValueError("Invalid torso-roll pendulum parameters")
+
+    asset: Articulation = env.scene[asset_cfg.name]
+    root_quat_w = _t(asset.data.root_quat_w)
+    gravity_w = torch.zeros(
+        root_quat_w.shape[0],
+        3,
+        dtype=root_quat_w.dtype,
+        device=root_quat_w.device,
+    )
+    gravity_w[:, 2] = -1.0
+    gravity_b = quat_apply_inverse(root_quat_w, gravity_w)
+    torso_roll = torch.atan2(-gravity_b[:, 1], -gravity_b[:, 2])
+
+    phase = (
+        env.episode_length_buf.to(torso_roll.dtype) * env.step_dt / period
+    ) % 1.0
+    target_roll = target_amplitude * torch.sin(2.0 * torch.pi * phase)
+
+    state_name = "_dropbear_torso_roll_pendulum_state"
+    state = getattr(env, state_name, None)
+    if (
+        state is None
+        or state["roll_bias"].shape != torso_roll.shape
+        or state["roll_bias"].device != torso_roll.device
+    ):
+        state = {"roll_bias": torch.zeros_like(torso_roll)}
+        setattr(env, state_name, state)
+    reset = env.episode_length_buf <= 1
+    state["roll_bias"][reset] = 0.0
+    bias_mix = 1.0 - math.exp(-env.step_dt / bias_horizon_s)
+    state["roll_bias"].lerp_(torso_roll, bias_mix)
+
+    phase_error = torch.square((torso_roll - target_roll) / tracking_std)
+    bias_error = torch.square(state["roll_bias"] / bias_std)
+    episode_time = env.episode_length_buf.to(torso_roll.dtype) * env.step_dt
+    ready = episode_time >= warmup_s
+    walking = torch.norm(
+        env.command_manager.get_command(command_name)[:, :2], dim=1
+    ) >= 0.1
+    # Preserve a correction gradient even when the starting policy has a
+    # pronounced one-sided lean.  The previous hard cap saturated at the
+    # current gait's roll bias and therefore could not train the bias away.
+    robust_error = torch.log1p(phase_error) + torch.log1p(bias_error)
+    return robust_error * ready.float() * walking.float()
 
 
 # -----------------------------------------------------------------------------

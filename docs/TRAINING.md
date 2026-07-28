@@ -113,17 +113,54 @@ machine-readable statistics, including fall/time-out rates, achieved COM and
 root velocity, arm modes, gait score, foot minima, and per-step strict-gate
 violation fractions.
 
-## Next training curriculum
+## Planar-speed and disturbance curriculum
 
-The recommended continuation is conservative:
+The post-release continuation samples the four exact body-frame cardinal
+commands with equal probability. `--initial-command-level 0.2` defines the
+current magnitude; the two speed ranges below define curriculum ceilings, not
+an immediate jump:
 
-1. consolidate all four planar directions at ±0.20 m/s;
-2. balance per-direction sampling and correct right/backward under-speed;
-3. widen to ±0.35 m/s, then ±0.50 m/s;
-4. add yaw commands while retaining planar tracking;
-5. introduce stationary COM-height reduction;
-6. train crouched cardinal motion;
-7. train floor recovery as a separate policy or staged skill.
+```text
+--initial-command-level 0.2
+--forward-speed-range -1.0 1.0
+--lateral-speed-range -1.0 1.0
+--planar-cardinal-commands
+```
 
-Do not widen speed, yaw, and COM-height distributions simultaneously; each
-changes the balance manifold and makes regressions harder to attribute.
+When a deterministic sweep identifies a weak direction, all four directions
+can remain represented while temporarily biasing the sampler. For example:
+
+```text
+--cardinal-forward-weight 0.10
+--cardinal-backward-weight 0.35
+--cardinal-left-weight 0.15
+--cardinal-right-weight 0.40
+```
+
+The order is forward, backward, left, right. These are relative weights; they
+need not sum to one. Restore equal weights after the weak-direction gate
+passes.
+
+After each completed-episode window, `lin_vel_cmd_levels` widens both planar
+axes by 0.1 m/s only when normalized velocity tracking exceeds 40% of the
+tracking reward's weight and at least 95% of episodes reach the time limit
+without a fall or other terminal failure. The resulting progression covers
+±0.2, ±0.3, ..., ±1.0 m/s while preventing an unvalidated checkpoint from
+being exposed to the full envelope immediately.
+
+Robustness runs can add controlled impulse-like velocity perturbations:
+
+```text
+--push-forward-velocity 0.0
+--push-lateral-velocity 0.25
+--push-interval-s 5.0
+```
+
+This example applies a random body velocity change in the lateral axis every
+five seconds while leaving the forward component untouched. It is an
+instantaneous velocity disturbance, not a force specified in newtons. Increase
+the lateral magnitude only after a deterministic no-push cardinal gate passes.
+
+Yaw, COM-height reduction, uneven terrain, and floor recovery remain separate
+curriculum axes. Changing them simultaneously with planar speed makes
+regressions difficult to attribute.

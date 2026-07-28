@@ -20,6 +20,17 @@ from isaaclab_rl.rsl_rl import (
     RslRlOnPolicyRunnerCfg,
     RslRlPpoActorCriticCfg,
     RslRlPpoAlgorithmCfg,
+    RslRlSymmetryCfg,
+)
+
+from dropbear_walk.mdp.symmetry import compute_symmetric_states
+
+
+_SYMMETRY_DATA_AUGMENTATION = (
+    os.environ.get("DROPBEAR_SYMMETRY_DATA_AUGMENTATION") == "1"
+)
+_SYMMETRY_MIRROR_LOSS = (
+    os.environ.get("DROPBEAR_SYMMETRY_MIRROR_LOSS") == "1"
 )
 
 
@@ -65,6 +76,21 @@ class DropbearVelocityPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         lam=0.95,
         desired_kl=float(os.environ.get("DROPBEAR_DESIRED_KL", "0.01")),
         max_grad_norm=1.0,
+        symmetry_cfg=(
+            RslRlSymmetryCfg(
+                use_data_augmentation=_SYMMETRY_DATA_AUGMENTATION,
+                use_mirror_loss=_SYMMETRY_MIRROR_LOSS,
+                data_augmentation_func=compute_symmetric_states,
+                mirror_loss_coeff=float(
+                    os.environ.get(
+                        "DROPBEAR_SYMMETRY_MIRROR_LOSS_COEFF",
+                        "0.1",
+                    )
+                ),
+            )
+            if _SYMMETRY_DATA_AUGMENTATION or _SYMMETRY_MIRROR_LOSS
+            else None
+        ),
     )
 
 

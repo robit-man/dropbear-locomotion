@@ -4,17 +4,58 @@ COM-guided humanoid locomotion for the Dropbear robot in NVIDIA Isaac Lab,
 trained with RSL-RL PPO. This repository contains the robot USD, complete
 training environment, reward and penalty stack, checkpoint adapters,
 deterministic evaluator, interactive live viewer, and the validated v0.1.0
-policy artifacts.
+policy artifacts. The experimental v0.2.0 update adds terrain-height
+observations, low-obstacle curriculum training, stronger bilateral gait
+shaping, and real training-environment passthrough in the live viewer.
 
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/license-CC--BY--NC--SA--4.0-blue)](LICENSE)
 [![Hugging Face](https://img.shields.io/badge/model-Hugging%20Face-yellow)](https://huggingface.co/cudabenchmarktest/dropbear-locomotion)
 
-![Dropbear controlled at +0.20 m/s robot-left](media/dropbear_live_left_020.gif)
+![Actual vectorized training environment mirrored in the interactive viewer](media/dropbear_train_live_domain_randomization.png)
 
-The viewer above is live policy playback, not a pre-rendered animation. The
-blue/orange footprints and cyan COM path are fading geometry inside the
-simulator. The lower-left pad directly commands body-frame planar velocity;
-click-drag elsewhere orbits the camera.
+The frame above is an actual vectorized training environment mirrored from the
+headless trainer, not an independent checkpoint rollout. `TRAIN LIVE • DR`
+streams its complete robot state, command, terrain level, randomized mass, and
+friction to the split-GPU renderer. Click the button to restore the saved
+manual rollout and joystick control.
+
+## Training lineage and credits
+
+The original Dropbear policy weights through approximately training iteration
+7000 come from [Hyperspawn Robotics](https://github.com/Hyperspawn). The newer
+continuation layers—including COM-guided training, gait and contact shaping,
+checkpoint adapters, deterministic evaluation, and live-view tooling—are
+co-authored with [robit-man](https://github.com/robit-man). Checkpoint
+iteration numbers preserve that continuous training lineage.
+
+## Experimental v0.2.0 obstacle checkpoint
+
+`model_10479.pt` is the current Stage 65b checkpoint. It expands the actor and
+critic from 58/72 to 162/176 inputs by appending a 104-value terrain-height
+scan. The new columns were zero-initialized when branching from
+`model_10280.pt`, preserving the source policy exactly before obstacle
+fine-tuning.
+
+Stage 65b used 512 parallel environments, a fixed `+0.20 m/s` forward command,
+disabled pushes, and a curriculum containing 35% flat retention tiles and 65%
+anchored cross-path boxes. Full box height spans 3–14 cm; the terrain
+curriculum promotes successful environments through the difficulty rows.
+
+| Final training signal at iteration 10479 | Value |
+|---|---:|
+| Normal time-out fraction | 84.46% |
+| Bad-orientation termination | 15.54% |
+| Feet-overlap termination | 0.00% |
+| Mean episode length | 736.2 / 1,000 steps |
+| Mean terrain level | 2.57 |
+| Planar velocity error | 0.258 m/s |
+
+This checkpoint is published for continued terrain and gait training. It is
+not marked converged: the last 20 updates had an 85.4% mean horizon and the
+reward curve had not plateaued. The v0.1.0 checkpoint below remains the
+deterministically validated flat-ground release.
+
+![Stage 65b low-obstacle training metrics](media/stage65b_obstacle_training_metrics.png)
 
 ## v0.1.0 checkpoint
 
@@ -47,6 +88,10 @@ next multi-command consolidation pass. Full machine-readable results are in
 
 | Path | Purpose |
 |---|---|
+| `checkpoints/dropbear_locomotion_v0.2.0/model_10479.pt` | Experimental terrain-scan/low-obstacle RSL-RL checkpoint |
+| `checkpoints/dropbear_locomotion_v0.2.0/terrain_scan_branch_parent_model_10280.pt` | Exact zero-initialized terrain-scan branch parent |
+| `configs/release_v0.2.0/` | Resolved Stage 65b RSL-RL/environment configs |
+| `training/stage65b/` | Stage 65b TensorBoard event history |
 | `checkpoints/dropbear_locomotion_v0.1.0/model_8745.pt` | Full RSL-RL checkpoint: actor, critic, normalizers, optimizer state |
 | `checkpoints/dropbear_locomotion_v0.1.0/policy.pt` | Exported TorchScript actor |
 | `checkpoints/dropbear_locomotion_v0.1.0/policy.onnx*` | Exported ONNX actor and external weights |
@@ -101,7 +146,8 @@ Open the interactive live viewer:
   --viewer-command 0.0 \
   --viewer-lateral-speed 0.20 \
   --viewer-yaw-rate 0.0 \
-  --viewer-joystick-max-speed 0.5 \
+  --viewer-joystick-max-speed 1.0 \
+  --viewer-joystick-max-yaw-rate 1.0 \
   --device cuda:0 \
   --num_envs 1 \
   --viz none \
@@ -110,7 +156,21 @@ Open the interactive live viewer:
 
 The first joystick movement takes ownership of the planar command. Up is robot
 forward, left is robot-left, right is robot-right, down is robot-backward, and
-release springs to zero. Drag anywhere outside the pad to orbit the camera.
+release springs to zero. At the pad rim, the left/right sectors add yaw toward
+the commanded side while retaining strafe; the top/bottom sectors remain
+straight. Drag anywhere outside the pad to orbit the camera.
+
+The viewer keeps native 960×540 A100 renders at the 50 Hz policy cadence. The
+GT 1030 only presents the completed RGB frames and desktop controls.
+
+For a live trainer/viewer split, add
+`--live-preview-state /tmp/dropbear_training_live.json` to
+`scripts/train_dropbear.py` and
+`--training-live-state /tmp/dropbear_training_live.json` to the viewer. The
+button beside the joystick then switches between manual control and a sampled
+environment from the running vectorized trainer. See
+[docs/LIVE_VIEWER.md](docs/LIVE_VIEWER.md) for the complete commands and state
+contract.
 
 ## Documentation
 
@@ -123,9 +183,10 @@ release springs to zero. Drag anywhere outside the pad to orbit the camera.
 ## Scope and safety
 
 This is a simulation research release. It is not a hardware safety controller.
-The checkpoint is validated in the conditions reported above; terrain
-robustness, pushes, 0.5+ m/s motion, crouched locomotion, and ground-to-stand
-recovery require additional training and verification before physical use.
+The v0.1 checkpoint is validated only in the conditions reported above. The
+v0.2 terrain checkpoint is explicitly experimental. Push robustness, 0.5+ m/s
+motion, crouched locomotion, and ground-to-stand recovery require additional
+training and verification before physical use.
 
 ## License
 

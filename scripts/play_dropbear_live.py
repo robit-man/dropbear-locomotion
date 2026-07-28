@@ -13,6 +13,7 @@ import os
 import runpy
 import subprocess
 import sys
+import time
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -87,6 +88,15 @@ VIEWER_PLANE_ONLY = "--viewer-plane" in sys.argv
 if VIEWER_PLANE_ONLY:
     sys.argv.remove("--viewer-plane")
     os.environ["DROPBEAR_PLANE_ONLY"] = "1"
+VIEWER_OBSTACLE_TERRAIN = "--viewer-obstacle-terrain" in sys.argv
+if VIEWER_OBSTACLE_TERRAIN:
+    sys.argv.remove("--viewer-obstacle-terrain")
+    if VIEWER_PLANE_ONLY:
+        raise ValueError(
+            "--viewer-obstacle-terrain conflicts with --viewer-plane"
+        )
+    os.environ["DROPBEAR_OBSTACLE_TERRAIN"] = "1"
+    os.environ["DROPBEAR_TERRAIN_HEIGHT_SCAN"] = "1"
 VIEWER_DISABLE_PUSHES = "--viewer-disable-pushes" in sys.argv
 if VIEWER_DISABLE_PUSHES:
     sys.argv.remove("--viewer-disable-pushes")
@@ -232,6 +242,7 @@ from dropbear_walk.mdp.observations import (
     pose_sequence_reference,
 )
 from dropbear_walk.pose_guidance import ConstrainedPoseGuide
+from dropbear_walk.live_training_bridge import read_training_snapshot
 from rsl_rl.runners import OnPolicyRunner
 
 
@@ -279,7 +290,20 @@ def _pop_float_arg(name: str) -> float | None:
     return value
 
 
+def _pop_int_arg(name: str) -> int | None:
+    if name not in sys.argv:
+        return None
+    index = sys.argv.index(name)
+    try:
+        value = int(sys.argv[index + 1])
+    except (IndexError, ValueError) as exc:
+        raise ValueError(f"{name} requires an integer") from exc
+    del sys.argv[index : index + 2]
+    return value
+
+
 FOLLOW_CHECKPOINT_DIR = _pop_path_arg("--follow-checkpoints")
+TRAINING_LIVE_STATE = _pop_path_arg("--training-live-state")
 VIEWER_COMMAND = _pop_float_arg("--viewer-command")
 if VIEWER_COMMAND is not None and not -2.0 <= VIEWER_COMMAND <= 2.0:
     raise ValueError("--viewer-command must be between -2 and 2 m/s")
@@ -294,11 +318,40 @@ if VIEWER_YAW_RATE is not None and not -3.0 <= VIEWER_YAW_RATE <= 3.0:
     raise ValueError("--viewer-yaw-rate must be between -3 and 3 rad/s")
 VIEWER_JOYSTICK_MAX_SPEED = _pop_float_arg("--viewer-joystick-max-speed")
 if VIEWER_JOYSTICK_MAX_SPEED is None:
-    VIEWER_JOYSTICK_MAX_SPEED = 0.5
+    VIEWER_JOYSTICK_MAX_SPEED = 1.0
 if not 0.05 <= VIEWER_JOYSTICK_MAX_SPEED <= 2.0:
     raise ValueError(
         "--viewer-joystick-max-speed must be between 0.05 and 2.0 m/s"
     )
+VIEWER_JOYSTICK_MAX_YAW_RATE = _pop_float_arg(
+    "--viewer-joystick-max-yaw-rate"
+)
+if VIEWER_JOYSTICK_MAX_YAW_RATE is None:
+    VIEWER_JOYSTICK_MAX_YAW_RATE = 1.0
+if not 0.05 <= VIEWER_JOYSTICK_MAX_YAW_RATE <= 3.0:
+    raise ValueError(
+        "--viewer-joystick-max-yaw-rate must be between 0.05 and 3.0 rad/s"
+    )
+VIEWER_FPS = _pop_float_arg("--viewer-fps")
+if VIEWER_FPS is None:
+    VIEWER_FPS = 50.0
+if not 5.0 <= VIEWER_FPS <= 50.0:
+    raise ValueError("--viewer-fps must be between 5 and 50")
+VIEWER_DISPLAY_FPS = _pop_float_arg("--viewer-display-fps")
+if VIEWER_DISPLAY_FPS is None:
+    VIEWER_DISPLAY_FPS = 50.0
+if not 10.0 <= VIEWER_DISPLAY_FPS <= 60.0:
+    raise ValueError("--viewer-display-fps must be between 10 and 60")
+VIEWER_RENDER_WIDTH = _pop_int_arg("--viewer-render-width")
+if VIEWER_RENDER_WIDTH is None:
+    VIEWER_RENDER_WIDTH = 960
+VIEWER_RENDER_HEIGHT = _pop_int_arg("--viewer-render-height")
+if VIEWER_RENDER_HEIGHT is None:
+    VIEWER_RENDER_HEIGHT = 540
+if not 320 <= VIEWER_RENDER_WIDTH <= 1920:
+    raise ValueError("--viewer-render-width must be between 320 and 1920")
+if not 180 <= VIEWER_RENDER_HEIGHT <= 1080:
+    raise ValueError("--viewer-render-height must be between 180 and 1080")
 VIEWER_PLANAR_DEMO = "--viewer-planar-demo" in sys.argv
 if VIEWER_PLANAR_DEMO:
     sys.argv.remove("--viewer-planar-demo")
@@ -474,24 +527,47 @@ def make_with_live_camera(env_id: str, *args: Any, **kwargs: Any) -> gym.Env:
             # A progress viewer should test the command band learned by the
             # current partial policy, not Play-v0's final 1.0 m/s limit.
             ranges = env_cfg.commands.base_velocity.ranges
-            ranges.lin_vel_x = (0.10, 0.10)
+            forward_speed = (
+                VIEWER_COMMAND if VIEWER_COMMAND is not None else 0.10
+            )
+            ranges.lin_vel_x = (forward_speed, forward_speed)
             lateral_speed = VIEWER_LATERAL_SPEED or 0.0
             ranges.lin_vel_y = (lateral_speed, lateral_speed)
             yaw_rate = VIEWER_YAW_RATE or 0.0
             ranges.ang_vel_z = (yaw_rate, yaw_rate)
-            # The finite 2x10 play terrain can be walked off during a persistent
-            # viewer, leaving the chase camera following the robot into a black
-            # void. Use an infinite plane for long-running checkpoint follow.
-            env_cfg.scene.terrain.terrain_type = "plane"
-            env_cfg.scene.terrain.terrain_generator = None
-            env_cfg.scene.terrain.max_init_terrain_level = 0
-            env_cfg.curriculum.terrain_levels = None
+            if VIEWER_OBSTACLE_TERRAIN and TRAINING_LIVE_STATE is None:
+                # Guarantee the single displayed environment gets an anchored
+                # box rather than landing in the flat retention fraction.
+                generator = env_cfg.scene.terrain.terrain_generator
+                generator.sub_terrains["flat"].proportion = 0.0
+                generator.sub_terrains["forward_box"].proportion = 1.0
+                generator.num_rows = 2
+                generator.num_cols = 1
+                env_cfg.scene.terrain.max_init_terrain_level = 1
+            elif not VIEWER_OBSTACLE_TERRAIN:
+                # The finite play terrain can be walked off during a persistent
+                # viewer. Use an infinite plane for legacy flat-ground follow.
+                env_cfg.scene.terrain.terrain_type = "plane"
+                env_cfg.scene.terrain.terrain_generator = None
+                env_cfg.scene.terrain.max_init_terrain_level = 0
+                env_cfg.curriculum.terrain_levels = None
+        policy_step_s = float(env_cfg.sim.dt) * int(env_cfg.decimation)
+        presentation_stride = max(
+            1,
+            round(1.0 / (VIEWER_FPS * policy_step_s)),
+        )
+        presentation_period_s = presentation_stride * policy_step_s
+        # Rendering every physics/policy step can make the simulation run
+        # slower than wall time.  Align rendering, camera readback, and frame
+        # presentation at a lower cadence while leaving 200 Hz physics and
+        # 50 Hz policy control untouched.
+        env_cfg.sim.render_interval = int(env_cfg.decimation) * presentation_stride
         env_cfg.scene.live_camera = CameraCfg(
             prim_path="{ENV_REGEX_NS}/LiveCamera",
-            update_period=0.0,
+            update_period=presentation_period_s,
             data_types=["rgb"],
-            width=960,
-            height=540,
+            width=VIEWER_RENDER_WIDTH,
+            height=VIEWER_RENDER_HEIGHT,
             spawn=sim_utils.PinholeCameraCfg(
                 focal_length=24.0,
                 focus_distance=400.0,
@@ -792,6 +868,12 @@ class FfplayLiveViewer(gym.Wrapper):
         self._viewer_control_buffer = b""
         self._frame_size: tuple[int, int] | None = None
         self._frame_index = 0
+        self._simulation_step_count = 0
+        self._wall_start_time = time.perf_counter()
+        self._presentation_stride = max(
+            1,
+            round(1.0 / (VIEWER_FPS * float(env.unwrapped.step_dt))),
+        )
         self._warmup_frames = 0
         self._camera_positioned = False
         self._camera_orbit_angle = math.radians(45.0)
@@ -826,6 +908,15 @@ class FfplayLiveViewer(gym.Wrapper):
         self._joystick_active = False
         self._joystick_vx = 0.0
         self._joystick_vy = 0.0
+        self._joystick_yaw_rate = 0.0
+        self._training_passthrough = False
+        self._training_previous: dict[str, Any] | None = None
+        self._training_current: dict[str, Any] | None = None
+        self._training_received_at = 0.0
+        self._training_interpolation_s = 0.20
+        self._training_state_mtime_ns = -1
+        self._training_last_error: str | None = None
+        self._manual_snapshot: dict[str, Any] | None = None
         self._pose_guide = ConstrainedPoseGuide(env.unwrapped) if GUIDED_SEQUENCE else None
         self._pose_joint_ids: list[int] = []
         self._pose_height_body_ids: list[int] = []
@@ -840,6 +931,21 @@ class FfplayLiveViewer(gym.Wrapper):
                 "Live viewer could not resolve the ordered distal feet: "
                 f"{matched_foot_names}"
             )
+        self._knee_joint_ids, matched_knee_names = robot.find_joints(
+            [
+                "LL_knee_actuator_joint",
+                "RL_knee_actuator_joint",
+            ],
+            preserve_order=True,
+        )
+        if matched_knee_names != [
+            "LL_knee_actuator_joint",
+            "RL_knee_actuator_joint",
+        ]:
+            raise ValueError(
+                "Live viewer could not resolve the ordered knees: "
+                f"{matched_knee_names}"
+            )
         self._motion_trails = SimulatorMotionTrails(
             env,
             self._distal_foot_body_ids,
@@ -850,6 +956,8 @@ class FfplayLiveViewer(gym.Wrapper):
         self._feet_min_lateral_separation = float(
             os.environ.get("DROPBEAR_FEET_MIN_LATERAL_SEPARATION", "0.08")
         )
+        if VIEWER_OBSTACLE_TERRAIN and TRAINING_LIVE_STATE is not None:
+            self._move_manual_view_to_obstacle_tile()
         if VIEWER_POSE_SEQUENCE:
             self._pose_joint_ids, _ = robot.find_joints(
                 [
@@ -889,12 +997,20 @@ class FfplayLiveViewer(gym.Wrapper):
             "1200",
             "--joystick-max-speed",
             f"{VIEWER_JOYSTICK_MAX_SPEED:g}",
+            "--joystick-max-yaw-rate",
+            f"{VIEWER_JOYSTICK_MAX_YAW_RATE:g}",
+            "--source-fps",
+            f"{1.0 / (self._presentation_stride * float(self.env.unwrapped.step_dt)):g}",
+            "--display-fps",
+            f"{VIEWER_DISPLAY_FPS:g}",
             "--title",
             (
                 f"Dropbear LIVE — {self._simulation_gpu_name} simulation / "
                 f"{self._display_gpu_name} display"
             ),
         ]
+        if TRAINING_LIVE_STATE is not None:
+            command.append("--training-live-enabled")
         self._viewer = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -924,18 +1040,31 @@ class FfplayLiveViewer(gym.Wrapper):
                 self._viewer_control_buffer.split(b"\n", 1)
             )
             command = line.decode("utf-8", errors="replace").strip()
+            if command.startswith("view_mode "):
+                requested_mode = command.removeprefix("view_mode ").strip()
+                if requested_mode == "training":
+                    self._enter_training_passthrough()
+                elif requested_mode == "manual":
+                    self._leave_training_passthrough()
+                continue
             if command.startswith("robot_velocity "):
+                if self._training_passthrough:
+                    continue
                 parts = command.split()
-                if len(parts) != 3:
+                if len(parts) != 4:
                     continue
                 try:
                     forward = max(-1.0, min(1.0, float(parts[1])))
                     left = max(-1.0, min(1.0, float(parts[2])))
+                    yaw_left = max(-1.0, min(1.0, float(parts[3])))
                 except ValueError:
                     continue
                 self._joystick_active = True
                 self._joystick_vx = forward * VIEWER_JOYSTICK_MAX_SPEED
                 self._joystick_vy = left * VIEWER_JOYSTICK_MAX_SPEED
+                self._joystick_yaw_rate = (
+                    yaw_left * VIEWER_JOYSTICK_MAX_YAW_RATE
+                )
                 continue
             if command == "camera_left":
                 self._camera_orbit_angle += self._camera_orbit_step
@@ -973,6 +1102,293 @@ class FfplayLiveViewer(gym.Wrapper):
                 "[LIVE VIEW] Camera orbit "
                 f"{math.degrees(self._camera_orbit_angle):+.0f} degrees."
             )
+
+    @staticmethod
+    def _as_torch(value: Any) -> torch.Tensor:
+        return wp.to_torch(value) if isinstance(value, wp.array) else value
+
+    def _move_manual_view_to_obstacle_tile(self) -> None:
+        """Keep manual mode on a box tile while retaining the full train mesh."""
+        terrain = self.env.unwrapped.scene.terrain
+        if (
+            terrain is None
+            or terrain.terrain_origins is None
+            or not hasattr(terrain, "terrain_levels")
+            or not hasattr(terrain, "terrain_types")
+        ):
+            return
+        generator = terrain.cfg.terrain_generator
+        if (
+            generator is None
+            or "forward_box" not in generator.sub_terrains
+        ):
+            return
+        old_origin = terrain.env_origins[0].clone()
+        level = min(1, int(terrain.terrain_origins.shape[0]) - 1)
+        terrain_type = int(terrain.terrain_origins.shape[1]) // 2
+        terrain.terrain_levels[0] = level
+        terrain.terrain_types[0] = terrain_type
+        terrain.env_origins[0] = terrain.terrain_origins[level, terrain_type]
+        robot = self.env.unwrapped.scene["robot"]
+        root_pos = self._as_torch(robot.data.root_pos_w)[0:1].clone()
+        root_quat = self._as_torch(robot.data.root_quat_w)[0:1].clone()
+        root_pos += terrain.env_origins[0:1] - old_origin
+        robot.write_root_pose_to_sim_index(
+            root_pose=torch.cat((root_pos, root_quat), dim=-1),
+            env_ids=torch.tensor([0], device=root_pos.device),
+        )
+
+    def _capture_manual_snapshot(self) -> dict[str, Any]:
+        unwrapped = self.env.unwrapped
+        robot = unwrapped.scene["robot"]
+        origin = unwrapped.scene.env_origins[0:1]
+        terrain = unwrapped.scene.terrain
+        terrain_level = None
+        terrain_type = None
+        if (
+            terrain is not None
+            and hasattr(terrain, "terrain_levels")
+            and hasattr(terrain, "terrain_types")
+        ):
+            terrain_level = int(terrain.terrain_levels[0])
+            terrain_type = int(terrain.terrain_types[0])
+        return {
+            "root_position_local": (
+                self._as_torch(robot.data.root_pos_w)[0:1] - origin
+            )[0].detach().cpu().tolist(),
+            "root_quaternion_xyzw": self._as_torch(
+                robot.data.root_quat_w
+            )[0].detach().cpu().tolist(),
+            "root_linear_velocity_world": self._as_torch(
+                robot.data.root_lin_vel_w
+            )[0].detach().cpu().tolist(),
+            "root_angular_velocity_world": self._as_torch(
+                robot.data.root_ang_vel_w
+            )[0].detach().cpu().tolist(),
+            "joint_names": list(robot.joint_names),
+            "joint_position": self._as_torch(
+                robot.data.joint_pos
+            )[0].detach().cpu().tolist(),
+            "joint_velocity": self._as_torch(
+                robot.data.joint_vel
+            )[0].detach().cpu().tolist(),
+            "command": [
+                self._active_vx,
+                self._active_vy,
+                self._active_yaw_rate,
+            ],
+            "episode_step": int(unwrapped.episode_length_buf[0]),
+            "terrain": {
+                "level": terrain_level,
+                "type": terrain_type,
+                "label": "manual",
+            },
+        }
+
+    def _enter_training_passthrough(self) -> None:
+        if TRAINING_LIVE_STATE is None:
+            print("[TRAIN LIVE] No training state bridge was configured.")
+            return
+        if self._training_passthrough:
+            return
+        self._manual_snapshot = self._capture_manual_snapshot()
+        self._training_passthrough = True
+        self._joystick_active = False
+        self._motion_trails.clear()
+        print("[TRAIN LIVE] Viewer switched to actual training environment.")
+
+    def _leave_training_passthrough(self) -> None:
+        if not self._training_passthrough:
+            return
+        self._training_passthrough = False
+        if self._manual_snapshot is not None:
+            self._apply_snapshot(self._manual_snapshot)
+        self._motion_trails.clear()
+        print("[TRAIN LIVE] Viewer returned to manual policy control.")
+
+    def _refresh_training_snapshot(self) -> None:
+        if TRAINING_LIVE_STATE is None:
+            return
+        try:
+            mtime_ns = TRAINING_LIVE_STATE.stat().st_mtime_ns
+        except OSError:
+            return
+        if mtime_ns == self._training_state_mtime_ns:
+            return
+        snapshot = read_training_snapshot(TRAINING_LIVE_STATE)
+        if snapshot is None:
+            return
+        robot = self.env.unwrapped.scene["robot"]
+        if snapshot.get("joint_names") != list(robot.joint_names):
+            error = "training/viewer joint ordering differs"
+            if error != self._training_last_error:
+                print(f"[TRAIN LIVE] Ignoring snapshot: {error}.")
+            self._training_last_error = error
+            return
+        prior = self._training_current
+        self._training_previous = prior
+        self._training_current = snapshot
+        self._training_state_mtime_ns = mtime_ns
+        self._training_received_at = time.perf_counter()
+        if prior is not None:
+            source_period = (
+                float(snapshot["source_wall_time"])
+                - float(prior["source_wall_time"])
+            )
+            self._training_interpolation_s = min(
+                0.40,
+                max(0.04, source_period),
+            )
+            reset_or_tile_change = (
+                int(snapshot["episode_step"]) < int(prior["episode_step"])
+                or snapshot["terrain"] != prior["terrain"]
+            )
+            if reset_or_tile_change:
+                self._training_previous = None
+        self._training_last_error = None
+
+    @staticmethod
+    def _normalized_quaternion_lerp(
+        previous: list[float],
+        current: list[float],
+        alpha: float,
+    ) -> list[float]:
+        first = np.asarray(previous, dtype=np.float64)
+        second = np.asarray(current, dtype=np.float64)
+        if float(np.dot(first, second)) < 0.0:
+            second = -second
+        result = (1.0 - alpha) * first + alpha * second
+        result /= max(float(np.linalg.norm(result)), 1.0e-12)
+        return result.tolist()
+
+    def _interpolated_training_snapshot(self) -> dict[str, Any] | None:
+        current = self._training_current
+        if current is None:
+            return None
+        previous = self._training_previous
+        if previous is None:
+            return current
+        alpha = min(
+            1.0,
+            max(
+                0.0,
+                (time.perf_counter() - self._training_received_at)
+                / self._training_interpolation_s,
+            ),
+        )
+        result = dict(current)
+        for key in (
+            "root_position_local",
+            "root_linear_velocity_world",
+            "root_angular_velocity_world",
+            "joint_position",
+            "joint_velocity",
+        ):
+            first = np.asarray(previous[key], dtype=np.float64)
+            second = np.asarray(current[key], dtype=np.float64)
+            result[key] = ((1.0 - alpha) * first + alpha * second).tolist()
+        result["root_quaternion_xyzw"] = self._normalized_quaternion_lerp(
+            previous["root_quaternion_xyzw"],
+            current["root_quaternion_xyzw"],
+            alpha,
+        )
+        return result
+
+    def _apply_snapshot(self, snapshot: dict[str, Any]) -> None:
+        unwrapped = self.env.unwrapped
+        robot = unwrapped.scene["robot"]
+        device = torch.device(unwrapped.device)
+        dtype = self._as_torch(robot.data.joint_pos).dtype
+        terrain_state = snapshot.get("terrain") or {}
+        terrain = unwrapped.scene.terrain
+        level = terrain_state.get("level")
+        terrain_type = terrain_state.get("type")
+        if (
+            terrain is not None
+            and terrain.terrain_origins is not None
+            and level is not None
+            and terrain_type is not None
+        ):
+            level = max(
+                0,
+                min(int(level), int(terrain.terrain_origins.shape[0]) - 1),
+            )
+            terrain_type = max(
+                0,
+                min(
+                    int(terrain_type),
+                    int(terrain.terrain_origins.shape[1]) - 1,
+                ),
+            )
+            terrain.terrain_levels[0] = level
+            terrain.terrain_types[0] = terrain_type
+            terrain.env_origins[0] = terrain.terrain_origins[level, terrain_type]
+        origin = unwrapped.scene.env_origins[0:1]
+        local_position = torch.tensor(
+            snapshot["root_position_local"],
+            device=device,
+            dtype=dtype,
+        ).unsqueeze(0)
+        quaternion = torch.tensor(
+            snapshot["root_quaternion_xyzw"],
+            device=device,
+            dtype=dtype,
+        ).unsqueeze(0)
+        root_velocity = torch.tensor(
+            snapshot["root_linear_velocity_world"]
+            + snapshot["root_angular_velocity_world"],
+            device=device,
+            dtype=dtype,
+        ).unsqueeze(0)
+        joint_position = torch.tensor(
+            snapshot["joint_position"],
+            device=device,
+            dtype=dtype,
+        ).unsqueeze(0)
+        joint_velocity = torch.tensor(
+            snapshot["joint_velocity"],
+            device=device,
+            dtype=dtype,
+        ).unsqueeze(0)
+        env_ids = torch.tensor([0], device=device)
+        robot.write_root_pose_to_sim_index(
+            root_pose=torch.cat((local_position + origin, quaternion), dim=-1),
+            env_ids=env_ids,
+        )
+        robot.write_root_velocity_to_sim_index(
+            root_velocity=root_velocity,
+            env_ids=env_ids,
+        )
+        robot.write_joint_position_to_sim_index(
+            position=joint_position,
+            env_ids=env_ids,
+        )
+        robot.write_joint_velocity_to_sim_index(
+            velocity=joint_velocity,
+            env_ids=env_ids,
+        )
+        command = snapshot.get("command") or [0.0, 0.0, 0.0]
+        command_term = unwrapped.command_manager.get_term("base_velocity")
+        command_term.vel_command_b[0, :3] = torch.tensor(
+            command[:3],
+            device=device,
+            dtype=command_term.vel_command_b.dtype,
+        )
+        self._active_vx = float(command[0])
+        self._active_vy = float(command[1])
+        self._active_yaw_rate = float(command[2])
+        self._active_command_label = (
+            "train live" if self._training_passthrough else "manual"
+        )
+        unwrapped.episode_length_buf[0] = int(
+            snapshot.get("episode_step", 0)
+        )
+
+    def _apply_training_passthrough(self) -> None:
+        self._refresh_training_snapshot()
+        snapshot = self._interpolated_training_snapshot()
+        if snapshot is not None:
+            self._apply_snapshot(snapshot)
 
     def _present(self) -> None:
         self._poll_camera_controls()
@@ -1066,6 +1482,14 @@ class FfplayLiveViewer(gym.Wrapper):
                     f"(max={frame_max}, std={frame_std:.2f})."
                 )
             return
+        # Upscale the cheaper camera render before drawing the HUD so text and
+        # controls remain crisp in the desktop window.
+        if frame.shape[:2] != (540, 960):
+            frame = cv2.resize(
+                frame,
+                (960, 540),
+                interpolation=cv2.INTER_LINEAR,
+            )
 
         root_quat_w = robot.data.root_quat_w
         if isinstance(root_quat_w, wp.array):
@@ -1087,12 +1511,84 @@ class FfplayLiveViewer(gym.Wrapper):
             foot_distance >= self._feet_min_distance
             and foot_lateral_separation >= self._feet_min_lateral_separation
         )
+        joint_pos = robot.data.joint_pos
+        if isinstance(joint_pos, wp.array):
+            joint_pos = wp.to_torch(joint_pos)
+        knee_left = float(joint_pos[0, self._knee_joint_ids[0]])
+        knee_right = float(joint_pos[0, self._knee_joint_ids[1]])
+        gravity_w = torch.zeros(
+            1,
+            3,
+            dtype=root_quat_w.dtype,
+            device=root_quat_w.device,
+        )
+        gravity_w[:, 2] = -1.0
+        gravity_b = quat_apply_inverse(root_quat_w[0:1], gravity_w)
+        torso_roll = float(
+            torch.atan2(-gravity_b[0, 1], -gravity_b[0, 2])
+        )
+        gait_phase = (
+            float(self.env.unwrapped.episode_length_buf[0])
+            * float(self.env.unwrapped.step_dt)
+            / float(os.environ.get("DROPBEAR_GAIT_PERIOD", "0.60"))
+        ) % 1.0
+        left_phase = gait_phase
+        right_phase = (gait_phase + 0.5) % 1.0
+        swing_leg = "L" if left_phase >= 0.55 else "R"
 
         checkpoint_name = FOLLOW_STATE["checkpoint"]
         if checkpoint_name is not None:
             display_command = self._active_vx
             left_lines: list[str] = []
-            if self._pose_guide is not None:
+            if self._training_passthrough:
+                snapshot = self._training_current
+                left_lines.append("view TRAIN LIVE  domain randomization ON")
+                if snapshot is None:
+                    left_lines.append("state waiting for trainer")
+                else:
+                    terrain_state = snapshot.get("terrain") or {}
+                    level = terrain_state.get("level")
+                    terrain_label = terrain_state.get("label", "unknown")
+                    level_text = "--" if level is None else str(level)
+                    domain = snapshot.get("domain_randomization") or {}
+                    state_age = max(
+                        0.0,
+                        time.time()
+                        - float(snapshot.get("source_wall_time", time.time())),
+                    )
+                    left_lines.extend(
+                        (
+                            (
+                                f"source env {int(snapshot['source_env'])}  "
+                                f"sample age {state_age:.2f} s"
+                            ),
+                            (
+                                f"terrain {terrain_label}  "
+                                f"difficulty level {level_text}"
+                            ),
+                            (
+                                "DR mass "
+                                f"{float(domain['total_mass_kg']):.2f} kg"
+                                if domain.get("total_mass_kg") is not None
+                                else "DR mass unavailable"
+                            ),
+                            (
+                                "DR friction static/dynamic "
+                                f"{float(domain['static_friction_mean']):.2f}/"
+                                f"{float(domain['dynamic_friction_mean']):.2f}"
+                                if (
+                                    domain.get("static_friction_mean") is not None
+                                    and domain.get("dynamic_friction_mean") is not None
+                                )
+                                else "DR friction unavailable"
+                            ),
+                        )
+                    )
+            else:
+                left_lines.append("view MANUAL  joystick control")
+            if self._training_passthrough:
+                pass
+            elif self._pose_guide is not None:
                 display_command = float(
                     self._pose_guide.command_term.vel_command_b[0, 0]
                 )
@@ -1206,6 +1702,11 @@ class FfplayLiveViewer(gym.Wrapper):
                     f"body vx {self._speed_ema:+.3f} m/s",
                     f"body vy {self._lateral_speed_ema:+.3f} m/s",
                     f"body speed {planar_speed_ema:.3f} m/s",
+                    (
+                        f"knee L/R {knee_left:+.3f}/{knee_right:+.3f} rad  "
+                        f"swing {swing_leg}"
+                    ),
+                    f"torso roll {torso_roll:+.3f} rad",
                     f"feet distance {foot_distance:.3f} m",
                     f"feet lateral L-R {foot_lateral_separation:+.3f} m",
                     f"feet {'CLEAR' if feet_clear else 'CROSSING / TOO CLOSE'}",
@@ -1267,6 +1768,13 @@ class FfplayLiveViewer(gym.Wrapper):
                 checkpoint_name,
                 f"{self._simulation_gpu_name} simulation",
                 f"{self._display_gpu_name} display",
+                (
+                    f"sim realtime x"
+                    f"{self._simulation_step_count * float(self.env.unwrapped.step_dt) / max(time.perf_counter() - self._wall_start_time, 1.0e-6):.2f}"
+                    f"  render "
+                    f"{1.0 / (self._presentation_stride * float(self.env.unwrapped.step_dt)):.0f}"
+                    f" / display {VIEWER_DISPLAY_FPS:.0f} fps"
+                ),
             ]
             if FOLLOW_STATE.get("loss") is not None:
                 right_lines.append(f"value loss {FOLLOW_STATE['loss']:.5f}")
@@ -1434,12 +1942,13 @@ class FfplayLiveViewer(gym.Wrapper):
             raise KeyboardInterrupt from exc
 
     def step(self, action):
-        if FOLLOW_CHECKPOINT_DIR is not None:
+        self._poll_camera_controls()
+        if FOLLOW_CHECKPOINT_DIR is not None and not self._training_passthrough:
             if self._joystick_active:
                 self._active_command_label = "joystick"
                 self._active_vx = self._joystick_vx
                 self._active_vy = self._joystick_vy
-                self._active_yaw_rate = 0.0
+                self._active_yaw_rate = self._joystick_yaw_rate
             elif VIEWER_PLANAR_DEMO:
                 forward_speed = abs(
                     float(
@@ -1487,11 +1996,21 @@ class FfplayLiveViewer(gym.Wrapper):
         if self._pose_guide is not None:
             action = self._pose_guide.apply(action)
         result = self.env.step(action)
-        self._present()
+        if self._training_passthrough:
+            self._apply_training_passthrough()
+        self._simulation_step_count += 1
+        if self._simulation_step_count % self._presentation_stride == 0:
+            self._present()
+        else:
+            # Controls remain responsive at the 50 Hz policy rate even when
+            # RGB readback/presentation is intentionally decimated.
+            self._poll_camera_controls()
         return result
 
     def reset(self, **kwargs):
         result = self.env.reset(**kwargs)
+        if self._training_passthrough:
+            self._apply_training_passthrough()
         self._present()
         return result
 

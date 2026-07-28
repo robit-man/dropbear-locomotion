@@ -21,9 +21,17 @@ def main() -> int:
     parser.add_argument("--width", type=int, required=True)
     parser.add_argument("--height", type=int, required=True)
     parser.add_argument("--display-width", type=int, default=1200)
-    parser.add_argument("--joystick-max-speed", type=float, default=0.5)
+    parser.add_argument("--joystick-max-speed", type=float, default=1.0)
+    parser.add_argument("--joystick-max-yaw-rate", type=float, default=1.0)
+    parser.add_argument("--source-fps", type=float, default=5.0)
+    parser.add_argument("--display-fps", type=float, default=50.0)
+    parser.add_argument("--training-live-enabled", action="store_true")
     parser.add_argument("--title", required=True)
     args = parser.parse_args()
+    if not 1.0 <= args.source_fps <= 60.0:
+        parser.error("--source-fps must be between 1 and 60")
+    if not 10.0 <= args.display_fps <= 60.0:
+        parser.error("--display-fps must be between 10 and 60")
 
     display_height = round(args.height * args.display_width / args.width)
     expected_bytes = args.width * args.height * 3
@@ -62,7 +70,10 @@ def main() -> int:
         0,
         0,
         anchor=tk.W,
-        text=f"ROBOT VELOCITY  ±{args.joystick_max_speed:.2f} m/s",
+        text=(
+            f"PLANAR ±{args.joystick_max_speed:.2f} m/s  "
+            f"YAW ±{args.joystick_max_yaw_rate:.2f}"
+        ),
         fill="#dce6f5",
         font=("Sans", 8),
     )
@@ -70,7 +81,7 @@ def main() -> int:
         0,
         0,
         anchor=tk.W,
-        text="vx +0.00   vy +0.00",
+        text="vx +0.00   vy +0.00   wz +0.00",
         fill="#9fe8ff",
         font=("Sans", 7),
     )
@@ -109,6 +120,76 @@ def main() -> int:
         outline="#effaff",
         width=1,
     )
+    mode_bounds = {"left": 126, "top": 0, "right": 254, "bottom": 0}
+    mode_state = {"training": False}
+    mode_button_item = canvas.create_rectangle(
+        0,
+        0,
+        1,
+        1,
+        fill="#162b42",
+        outline="#8fcff3",
+        width=1,
+    )
+    mode_button_text = canvas.create_text(
+        0,
+        0,
+        text="MANUAL CONTROL\nclick: TRAIN LIVE",
+        fill="#e7f6ff",
+        font=("Sans", 8, "bold"),
+        justify=tk.CENTER,
+    )
+
+    def refresh_mode_controls() -> None:
+        if not args.training_live_enabled:
+            canvas.itemconfigure(
+                mode_button_item,
+                fill="#20252d",
+                outline="#66707c",
+            )
+            canvas.itemconfigure(
+                mode_button_text,
+                text="TRAIN LIVE\nbridge offline",
+                fill="#8f99a5",
+            )
+        elif mode_state["training"]:
+            canvas.itemconfigure(
+                mode_button_item,
+                fill="#124b38",
+                outline="#77f0b5",
+            )
+            canvas.itemconfigure(
+                mode_button_text,
+                text="TRAIN LIVE • DR\nclick: MANUAL",
+                fill="#dffff0",
+            )
+        else:
+            canvas.itemconfigure(
+                mode_button_item,
+                fill="#162b42",
+                outline="#8fcff3",
+            )
+            canvas.itemconfigure(
+                mode_button_text,
+                text="MANUAL CONTROL\nclick: TRAIN LIVE",
+                fill="#e7f6ff",
+            )
+        joystick_enabled = not mode_state["training"]
+        canvas.itemconfigure(
+            pad_item,
+            fill="#17273a" if joystick_enabled else "#141a20",
+            outline="#bed2eb" if joystick_enabled else "#58626d",
+        )
+        canvas.itemconfigure(
+            knob_item,
+            fill="#65d9ff" if joystick_enabled else "#56616c",
+            outline="#effaff" if joystick_enabled else "#737d87",
+        )
+        for item in direction_items.values():
+            canvas.itemconfigure(
+                item,
+                fill="#dcecff" if joystick_enabled else "#64707c",
+            )
 
     def layout_controls(canvas_height: int) -> None:
         center_x = 64
@@ -120,7 +201,7 @@ def main() -> int:
             panel_item,
             8,
             panel_top,
-            center_x + pad_radius + 10,
+            265,
             center_y + pad_radius + 8,
         )
         canvas.coords(label_item, 14, panel_top + 11)
@@ -157,8 +238,23 @@ def main() -> int:
             center_x + knob_radius,
             center_y + knob_radius,
         )
+        mode_bounds["top"] = center_y - 32
+        mode_bounds["bottom"] = center_y + 32
+        canvas.coords(
+            mode_button_item,
+            mode_bounds["left"],
+            mode_bounds["top"],
+            mode_bounds["right"],
+            mode_bounds["bottom"],
+        )
+        canvas.coords(
+            mode_button_text,
+            (mode_bounds["left"] + mode_bounds["right"]) / 2,
+            center_y,
+        )
 
     layout_controls(display_height)
+    refresh_mode_controls()
 
     drag = {
         "mode": None,
@@ -167,9 +263,17 @@ def main() -> int:
     }
 
     def in_joystick(x: int, y: int) -> bool:
+        if mode_state["training"]:
+            return False
         return (
             (x - pad_center["x"]) ** 2 + (y - pad_center["y"]) ** 2
             <= (pad_radius + 6) ** 2
+        )
+
+    def in_mode_button(x: int, y: int) -> bool:
+        return (
+            mode_bounds["left"] <= x <= mode_bounds["right"]
+            and mode_bounds["top"] <= y <= mode_bounds["bottom"]
         )
 
     def send_command(command: str) -> None:
@@ -186,6 +290,14 @@ def main() -> int:
             delta_y *= scale
         forward = -delta_y / pad_radius
         left = -delta_x / pad_radius
+        radius_fraction = min(1.0, magnitude / pad_radius)
+        side_quadrant = abs(delta_x) > abs(delta_y)
+        rim_turn = max(0.0, min(1.0, (radius_fraction - 0.65) / 0.35))
+        yaw_left = (
+            max(-1.0, min(1.0, left)) * rim_turn
+            if side_quadrant
+            else 0.0
+        )
         canvas.coords(
             knob_item,
             pad_center["x"] + delta_x - knob_radius,
@@ -197,10 +309,13 @@ def main() -> int:
             value_item,
             text=(
                 f"vx {forward * args.joystick_max_speed:+.2f}   "
-                f"vy {left * args.joystick_max_speed:+.2f}"
+                f"vy {left * args.joystick_max_speed:+.2f}   "
+                f"wz {yaw_left * args.joystick_max_yaw_rate:+.2f}"
             ),
         )
-        send_command(f"robot_velocity {forward:.4f} {left:.4f}")
+        send_command(
+            f"robot_velocity {forward:.4f} {left:.4f} {yaw_left:.4f}"
+        )
 
     def on_motion(event: tk.Event) -> None:
         if drag["mode"] == "joystick":
@@ -221,10 +336,26 @@ def main() -> int:
             canvas.configure(cursor="fleur")
             return
         canvas.configure(
-            cursor="hand2" if in_joystick(event.x, event.y) else ""
+            cursor=(
+                "hand2"
+                if in_joystick(event.x, event.y)
+                or in_mode_button(event.x, event.y)
+                else ""
+            )
         )
 
     def on_press(event: tk.Event) -> None:
+        if in_mode_button(event.x, event.y):
+            drag["mode"] = "mode_button"
+            if args.training_live_enabled:
+                mode_state["training"] = not mode_state["training"]
+                send_command(
+                    "view_mode "
+                    f"{'training' if mode_state['training'] else 'manual'}"
+                )
+                refresh_mode_controls()
+            canvas.configure(cursor="hand2")
+            return
         if in_joystick(event.x, event.y):
             drag["mode"] = "joystick"
             update_joystick(int(event.x), int(event.y))
@@ -237,7 +368,7 @@ def main() -> int:
 
     def on_release(_event: tk.Event) -> None:
         if drag["mode"] == "joystick":
-            send_command("robot_velocity 0.0 0.0")
+            send_command("robot_velocity 0.0 0.0 0.0")
             canvas.coords(
                 knob_item,
                 pad_center["x"] - knob_radius,
@@ -247,7 +378,7 @@ def main() -> int:
             )
             canvas.itemconfigure(
                 value_item,
-                text="vx +0.00   vy +0.00",
+                text="vx +0.00   vy +0.00   wz +0.00",
             )
         drag["mode"] = None
         canvas.configure(cursor="")
@@ -265,31 +396,38 @@ def main() -> int:
     root.bind("q", close_window)
     root.protocol("WM_DELETE_WINDOW", close_window)
 
-    def read_frames() -> None:
-        frame_buffer = bytearray(expected_bytes)
-        frame_view = memoryview(frame_buffer)
-        while not stopped.is_set():
-            offset = 0
-            while offset < expected_bytes:
-                chunk = sys.stdin.buffer.readinto(frame_view[offset:])
-                if not chunk:
-                    stopped.set()
-                    return
-                offset += chunk
-            frame_bytes = bytes(frame_buffer)
+    def read_exact(stream, buffer: bytearray) -> bool:
+        buffer_view = memoryview(buffer)
+        offset = 0
+        while offset < len(buffer):
+            chunk = stream.readinto(buffer_view[offset:])
+            if not chunk:
+                return False
+            offset += chunk
+        return True
+
+    def enqueue_frame(frame_bytes: bytes) -> None:
+        try:
+            frames.put_nowait(frame_bytes)
+        except queue.Full:
+            try:
+                frames.get_nowait()
+            except queue.Empty:
+                pass
             try:
                 frames.put_nowait(frame_bytes)
             except queue.Full:
-                try:
-                    frames.get_nowait()
-                except queue.Empty:
-                    pass
-                try:
-                    frames.put_nowait(frame_bytes)
-                except queue.Full:
-                    pass
+                pass
 
-    threading.Thread(target=read_frames, daemon=True).start()
+    def read_source_frames() -> None:
+        frame_buffer = bytearray(expected_bytes)
+        while not stopped.is_set():
+            if not read_exact(sys.stdin.buffer, frame_buffer):
+                stopped.set()
+                return
+            enqueue_frame(bytes(frame_buffer))
+
+    threading.Thread(target=read_source_frames, daemon=True).start()
     photo_reference: dict[str, ImageTk.PhotoImage | None] = {"image": None}
     last_frame: dict[str, bytes | None] = {"data": None}
     redraw = {"needed": True}
@@ -344,7 +482,7 @@ def main() -> int:
             )
             canvas.tag_lower(image_item)
             redraw["needed"] = False
-        root.after(10, refresh)
+        root.after(max(1, round(1000.0 / args.display_fps)), refresh)
 
     root.after(0, refresh)
     root.mainloop()

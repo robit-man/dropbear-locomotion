@@ -60,11 +60,24 @@ class CardinalVelocityCommand(UniformVelocityCommand):
                 env_ids_tensor, cardinal_speeds.shape[0]
             )
         else:
-            modes = torch.randint(
-                low=0,
-                high=cardinal_speeds.shape[0],
-                size=(env_ids_tensor.numel(),),
+            probabilities = torch.as_tensor(
+                self.cfg.cardinal_probabilities,
+                dtype=self.vel_command_b.dtype,
                 device=self.device,
+            )
+            if (
+                probabilities.shape != (4,)
+                or torch.any(probabilities < 0.0)
+                or torch.sum(probabilities) <= 0.0
+            ):
+                raise ValueError(
+                    "Cardinal probabilities must contain four non-negative "
+                    "weights with a positive sum."
+                )
+            modes = torch.multinomial(
+                probabilities,
+                num_samples=env_ids_tensor.numel(),
+                replacement=True,
             )
         self.vel_command_b[env_ids_tensor, :2] = cardinal_speeds[modes]
         self.vel_command_b[env_ids_tensor, 2] = 0.0

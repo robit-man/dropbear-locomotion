@@ -92,6 +92,42 @@ COM_CONTROL = "--eval-com-control" in sys.argv
 if COM_CONTROL:
     sys.argv.remove("--eval-com-control")
     os.environ["DROPBEAR_COM_CONTROL"] = "1"
+GAIT_MIRROR_ACTION_ADAPTER = (
+    "--eval-gait-mirror-action-adapter" in sys.argv
+)
+if GAIT_MIRROR_ACTION_ADAPTER:
+    sys.argv.remove("--eval-gait-mirror-action-adapter")
+    os.environ["DROPBEAR_GAIT_MIRROR_ACTION_ADAPTER"] = "1"
+GAIT_MIRROR_TRANSFER_STRENGTH = _early_pop_float_arg(
+    "--eval-gait-mirror-transfer-strength"
+)
+if GAIT_MIRROR_TRANSFER_STRENGTH is not None:
+    if not GAIT_MIRROR_ACTION_ADAPTER:
+        raise ValueError(
+            "--eval-gait-mirror-transfer-strength requires "
+            "--eval-gait-mirror-action-adapter"
+        )
+    if not 0.0 <= GAIT_MIRROR_TRANSFER_STRENGTH <= 1.0:
+        raise ValueError(
+            "--eval-gait-mirror-transfer-strength must be between 0 and 1"
+        )
+    os.environ["DROPBEAR_GAIT_MIRROR_TRANSFER_STRENGTH"] = (
+        f"{GAIT_MIRROR_TRANSFER_STRENGTH:g}"
+    )
+POLICY_MIRROR_PROJECTION = _early_pop_float_arg(
+    "--eval-policy-mirror-projection"
+)
+if POLICY_MIRROR_PROJECTION is not None and not (
+    0.0 <= POLICY_MIRROR_PROJECTION <= 1.0
+):
+    raise ValueError(
+        "--eval-policy-mirror-projection must be between 0 and 1"
+    )
+EVAL_OBSTACLE_TERRAIN = "--eval-obstacle-terrain" in sys.argv
+if EVAL_OBSTACLE_TERRAIN:
+    sys.argv.remove("--eval-obstacle-terrain")
+    os.environ["DROPBEAR_OBSTACLE_TERRAIN"] = "1"
+    os.environ["DROPBEAR_TERRAIN_HEIGHT_SCAN"] = "1"
 EVAL_GAIT_PERIOD = _early_pop_float_arg("--eval-gait-period")
 if EVAL_GAIT_PERIOD is None:
     EVAL_GAIT_PERIOD = 0.60
@@ -196,12 +232,62 @@ from dropbear_walk.mdp.observations import (
     mass_weighted_com_state,
     pose_sequence_reference,
 )
+from dropbear_walk.mdp.symmetry import (
+    compute_symmetric_states,
+    mirror_dropbear_joints,
+)
 from rsl_rl.runners import OnPolicyRunner
 
 
 WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
 PLAY_SCRIPT = WORKSPACE_ROOT / "IsaacLab" / "scripts" / "reinforcement_learning" / "rsl_rl" / "play.py"
 ORIGINAL_GYM_MAKE = gym.make
+
+
+if POLICY_MIRROR_PROJECTION is not None:
+    _original_get_inference_policy = OnPolicyRunner.get_inference_policy
+
+    class _MirrorProjectedPolicy:
+        """Blend policy output toward exact left/right equivariance."""
+
+        def __init__(self, runner, policy, strength: float):
+            self._runner = runner
+            self._policy = policy
+            self._strength = strength
+
+        def __call__(self, observations):
+            original_actions = self._policy(observations)
+            mirrored_observations, _ = compute_symmetric_states(
+                self._runner.env,
+                observations,
+                None,
+            )
+            batch_size = observations.batch_size[0]
+            mirrored_actions = self._policy(
+                mirrored_observations[batch_size:]
+            )
+            projected_actions = 0.5 * (
+                original_actions
+                + mirror_dropbear_joints(mirrored_actions)
+            )
+            return torch.lerp(
+                original_actions,
+                projected_actions,
+                self._strength,
+            )
+
+        def reset(self, dones=None):
+            return self._policy.reset(dones)
+
+    def _get_mirror_projected_policy(self, device=None):
+        policy = _original_get_inference_policy(self, device=device)
+        return _MirrorProjectedPolicy(
+            self,
+            policy,
+            POLICY_MIRROR_PROJECTION,
+        )
+
+    OnPolicyRunner.get_inference_policy = _get_mirror_projected_policy
 
 
 if ADAPT_COM_CHECKPOINT:
@@ -466,6 +552,114 @@ class DeterministicEvalWrapper(gym.Wrapper):
         self._foot_lateral_order_violation_steps = torch.zeros_like(
             self._returns
         )
+        self._severe_foot_overlap_steps = torch.zeros_like(self._returns)
+        self._leg_contact_steps = torch.zeros(
+            self._num_envs, 2, device=base.device
+        )
+        self._leg_touchdown_count = torch.zeros_like(
+            self._leg_contact_steps
+        )
+        self._leg_stride_interval_sum = torch.zeros_like(
+            self._leg_contact_steps
+        )
+        self._leg_stride_interval_count = torch.zeros_like(
+            self._leg_contact_steps
+        )
+        self._leg_flight_time_sum = torch.zeros_like(
+            self._leg_contact_steps
+        )
+        self._leg_flight_count = torch.zeros_like(
+            self._leg_contact_steps
+        )
+        self._last_leg_touchdown_step = torch.full(
+            (self._num_envs, 2),
+            -1,
+            dtype=torch.long,
+            device=base.device,
+        )
+        self._leg_air_steps = torch.zeros(
+            self._num_envs,
+            2,
+            dtype=torch.long,
+            device=base.device,
+        )
+        self._was_leg_contact = torch.zeros(
+            self._num_envs,
+            2,
+            dtype=torch.bool,
+            device=base.device,
+        )
+        self._knee_position = torch.zeros(
+            self._num_envs, 2, device=base.device
+        )
+        self._knee_swing_position = torch.zeros_like(self._knee_position)
+        self._knee_stance_position = torch.zeros_like(self._knee_position)
+        self._knee_swing_steps = torch.zeros_like(self._knee_position)
+        self._knee_stance_steps = torch.zeros_like(self._knee_position)
+        self._knee_min = torch.full_like(
+            self._knee_position,
+            float("inf"),
+        )
+        self._knee_max = torch.full_like(
+            self._knee_position,
+            float("-inf"),
+        )
+        self._phase_joint_position = torch.zeros(
+            self._num_envs, 6, device=base.device
+        )
+        self._phase_joint_swing_position = torch.zeros_like(
+            self._phase_joint_position
+        )
+        self._phase_joint_stance_position = torch.zeros_like(
+            self._phase_joint_position
+        )
+        self._phase_joint_swing_steps = torch.zeros_like(
+            self._phase_joint_position
+        )
+        self._phase_joint_stance_steps = torch.zeros_like(
+            self._phase_joint_position
+        )
+        self._torso_roll = torch.zeros_like(self._returns)
+        self._torso_roll_abs = torch.zeros_like(self._returns)
+        self._torso_roll_squared = torch.zeros_like(self._returns)
+        self._torso_roll_sin = torch.zeros_like(self._returns)
+        self._torso_roll_cos = torch.zeros_like(self._returns)
+        self._torso_roll_positive_steps = torch.zeros_like(self._returns)
+        self._foot_lateral_min = torch.full(
+            (self._num_envs, 2),
+            float("inf"),
+            device=base.device,
+        )
+        self._foot_lateral_max = torch.full(
+            (self._num_envs, 2),
+            float("-inf"),
+            device=base.device,
+        )
+        self._foot_position_yaw_xy = torch.zeros(
+            self._num_envs, 2, 2, device=base.device
+        )
+        self._late_swing_foot_advance = torch.zeros(
+            self._num_envs, 2, device=base.device
+        )
+        self._late_swing_foot_steps = torch.zeros_like(
+            self._late_swing_foot_advance
+        )
+        self._obstacle_crossed = torch.zeros(
+            self._num_envs, dtype=torch.bool, device=base.device
+        )
+        self._obstacle_progressed_past = torch.zeros_like(
+            self._obstacle_crossed
+        )
+        self._obstacle_zone_seen = torch.zeros_like(self._obstacle_crossed)
+        self._obstacle_zone_max_foot_height = torch.full(
+            (self._num_envs, 2),
+            float("-inf"),
+            device=base.device,
+        )
+        self._max_forward_progress = torch.full_like(
+            self._returns,
+            float("-inf"),
+        )
         self._pose_joint_mse = torch.zeros_like(self._returns)
         self._pose_depth_abs_error = torch.zeros_like(self._returns)
         self._pose_height_abs_error = torch.zeros_like(self._returns)
@@ -517,6 +711,49 @@ class DeterministicEvalWrapper(gym.Wrapper):
         self._foot_min_lateral_separation_sum = 0.0
         self._foot_clearance_violation_fraction_sum = 0.0
         self._foot_lateral_order_violation_fraction_sum = 0.0
+        self._severe_foot_overlap_fraction_sum = 0.0
+        self._leg_contact_fraction_sum = torch.zeros(2, device=base.device)
+        self._leg_touchdown_count_sum = torch.zeros(2, device=base.device)
+        self._leg_stride_interval_total = torch.zeros(2, device=base.device)
+        self._leg_stride_interval_samples = torch.zeros(2, device=base.device)
+        self._leg_flight_time_total = torch.zeros(2, device=base.device)
+        self._leg_flight_samples = torch.zeros(2, device=base.device)
+        self._flight_time_abs_difference_sum = 0.0
+        self._contact_duty_abs_difference_sum = 0.0
+        self._touchdown_count_abs_difference_sum = 0.0
+        self._knee_position_sum = torch.zeros(2, device=base.device)
+        self._knee_swing_position_sum = torch.zeros(2, device=base.device)
+        self._knee_stance_position_sum = torch.zeros(2, device=base.device)
+        self._knee_range_sum = torch.zeros(2, device=base.device)
+        self._phase_joint_position_sum = torch.zeros(6, device=base.device)
+        self._phase_joint_swing_position_sum = torch.zeros(
+            6, device=base.device
+        )
+        self._phase_joint_stance_position_sum = torch.zeros(
+            6, device=base.device
+        )
+        self._torso_roll_sum = 0.0
+        self._torso_roll_abs_sum = 0.0
+        self._torso_roll_squared_sum = 0.0
+        self._torso_roll_sin_coefficient_sum = 0.0
+        self._torso_roll_cos_coefficient_sum = 0.0
+        self._torso_roll_positive_fraction_sum = 0.0
+        self._foot_lateral_excursion_sum = torch.zeros(
+            2, device=base.device
+        )
+        self._foot_position_yaw_xy_sum = torch.zeros(
+            2, 2, device=base.device
+        )
+        self._late_swing_foot_advance_sum = torch.zeros(
+            2, device=base.device
+        )
+        self._obstacle_crossed_episodes = 0
+        self._obstacle_progressed_past_episodes = 0
+        self._obstacle_zone_seen_episodes = 0
+        self._obstacle_zone_max_foot_height_sum = torch.zeros(
+            2, device=base.device
+        )
+        self._max_forward_progress_sum = 0.0
         self._pose_joint_mse_sum = 0.0
         self._pose_depth_abs_error_sum = 0.0
         self._pose_height_abs_error_sum = 0.0
@@ -570,6 +807,41 @@ class DeterministicEvalWrapper(gym.Wrapper):
             ["LH_yaw", "RH_yaw"],
             preserve_order=True,
         )
+        self._knee_joint_names = [
+            "LL_knee_actuator_joint",
+            "RL_knee_actuator_joint",
+        ]
+        self._knee_joint_ids, matched_knee_names = robot.find_joints(
+            self._knee_joint_names,
+            preserve_order=True,
+        )
+        if matched_knee_names != self._knee_joint_names:
+            raise ValueError(
+                "Evaluator could not resolve the ordered knees: "
+                f"{matched_knee_names}"
+            )
+        self._phase_joint_names = [
+            "PG_left_leg_pitch",
+            "PG_right_leg_pitch",
+            "LL_knee_actuator_joint",
+            "RL_knee_actuator_joint",
+            "LL_Revolute67",
+            "RL_Revolute67",
+        ]
+        self._phase_joint_ids, matched_phase_joint_names = robot.find_joints(
+            self._phase_joint_names,
+            preserve_order=True,
+        )
+        if matched_phase_joint_names != self._phase_joint_names:
+            raise ValueError(
+                "Evaluator could not resolve ordered sagittal joints: "
+                f"{matched_phase_joint_names}"
+            )
+        self._phase_joint_leg_ids = torch.tensor(
+            [0, 1, 0, 1, 0, 1],
+            dtype=torch.long,
+            device=base.device,
+        )
         self._pose_height_body_ids, _ = robot.find_bodies(
             self._pose_height_body_names,
             preserve_order=True,
@@ -583,6 +855,10 @@ class DeterministicEvalWrapper(gym.Wrapper):
                 "Evaluator could not resolve the ordered distal feet: "
                 f"{matched_foot_names}"
             )
+        gait_term_cfg = base.reward_manager.get_term_cfg("gait")
+        contact_sensor_cfg = gait_term_cfg.params["sensor_cfg"]
+        self._contact_sensor = base.scene.sensors[contact_sensor_cfg.name]
+        self._contact_body_ids = contact_sensor_cfg.body_ids
         initial_root_pos_w = robot.data.root_pos_w
         if isinstance(initial_root_pos_w, wp.array):
             initial_root_pos_w = wp.to_torch(initial_root_pos_w)
@@ -875,12 +1151,192 @@ class DeterministicEvalWrapper(gym.Wrapper):
         foot_lateral_order_violation = (
             foot_lateral_separation < FEET_MIN_LATERAL_SEPARATION
         )
+        severe_foot_overlap = (
+            (foot_distance < 0.10)
+            | (foot_lateral_separation < 0.0)
+        )
+        current_contact_time = self._contact_sensor.data.current_contact_time
+        if isinstance(current_contact_time, wp.array):
+            current_contact_time = wp.to_torch(current_contact_time)
+        foot_body_contact = (
+            current_contact_time[:, self._contact_body_ids] > 0
+        )
+        contact_split = foot_body_contact.shape[1] // 2
+        if contact_split == 0:
+            raise ValueError(
+                "Evaluator requires ordered contact bodies for both feet"
+            )
+        leg_contact = torch.stack(
+            (
+                foot_body_contact[:, :contact_split].any(dim=1),
+                foot_body_contact[:, contact_split:].any(dim=1),
+            ),
+            dim=1,
+        )
+        valid_touchdown = (
+            leg_contact
+            & ~self._was_leg_contact
+            & (self._leg_air_steps * self._step_dt >= 0.06)
+        )
+        completed_flight_time = self._leg_air_steps.float() * self._step_dt
+        self._leg_flight_time_sum += (
+            completed_flight_time * valid_touchdown.float()
+        )
+        self._leg_flight_count += valid_touchdown
+        current_step = self._lengths.unsqueeze(1).expand_as(
+            self._last_leg_touchdown_step
+        )
+        prior_touchdown = self._last_leg_touchdown_step >= 0
+        interval_update = valid_touchdown & prior_touchdown
+        stride_interval = (
+            current_step - self._last_leg_touchdown_step
+        ).float() * self._step_dt
+        self._leg_stride_interval_sum += (
+            stride_interval * interval_update.float()
+        )
+        self._leg_stride_interval_count += interval_update
+        self._last_leg_touchdown_step = torch.where(
+            valid_touchdown,
+            current_step,
+            self._last_leg_touchdown_step,
+        )
+        self._leg_touchdown_count += valid_touchdown
+        self._leg_contact_steps += leg_contact
+        self._leg_air_steps = torch.where(
+            leg_contact,
+            torch.zeros_like(self._leg_air_steps),
+            self._leg_air_steps + 1,
+        )
+        self._was_leg_contact = leg_contact.clone()
         joint_pos = robot_data.joint_pos
         default_joint_pos = robot_data.default_joint_pos
         if isinstance(joint_pos, wp.array):
             joint_pos = wp.to_torch(joint_pos)
         if isinstance(default_joint_pos, wp.array):
             default_joint_pos = wp.to_torch(default_joint_pos)
+        knee_position = joint_pos[:, self._knee_joint_ids]
+        global_gait_phase = (
+            (
+                self._base.episode_length_buf.to(knee_position.dtype)
+                * self._step_dt
+            )
+            % EVAL_GAIT_PERIOD
+            / EVAL_GAIT_PERIOD
+        ).unsqueeze(1)
+        leg_phase = (
+            global_gait_phase
+            + torch.tensor(
+                [0.0, 0.5],
+                dtype=knee_position.dtype,
+                device=knee_position.device,
+            ).unsqueeze(0)
+        ) % 1.0
+        knee_stance_mask = leg_phase < 0.55
+        knee_swing_mask = ~knee_stance_mask
+        phase_joint_position = joint_pos[:, self._phase_joint_ids]
+        phase_joint_swing_mask = knee_swing_mask[
+            :, self._phase_joint_leg_ids
+        ]
+        phase_joint_stance_mask = ~phase_joint_swing_mask
+        swing_progress = torch.clamp(
+            (leg_phase - 0.55) / (1.0 - 0.55),
+            min=0.0,
+            max=1.0,
+        )
+        late_swing_mask = knee_swing_mask & (swing_progress >= 0.80)
+        gravity_w = torch.zeros(
+            self._num_envs,
+            3,
+            dtype=root_quat_w.dtype,
+            device=root_quat_w.device,
+        )
+        gravity_w[:, 2] = -1.0
+        gravity_b = quat_apply_inverse(root_quat_w, gravity_w)
+        torso_roll = torch.atan2(-gravity_b[:, 1], -gravity_b[:, 2])
+        root_pos_w = robot_data.root_pos_w
+        if isinstance(root_pos_w, wp.array):
+            root_pos_w = wp.to_torch(root_pos_w)
+        foot_relative_w = body_pos_w[:, self._distal_foot_body_ids, :] - (
+            root_pos_w.unsqueeze(1)
+        )
+        foot_relative_yaw = torch.stack(
+            [
+                quat_apply_inverse(
+                    yaw_quat(root_quat_w),
+                    foot_relative_w[:, leg_index, :],
+                )
+                for leg_index in range(2)
+            ],
+            dim=1,
+        )
+        foot_lateral_position = foot_relative_yaw[:, :, 1]
+        travel_sign = torch.where(
+            command_xy[:, 0] >= 0.0,
+            torch.ones_like(command_xy[:, 0]),
+            -torch.ones_like(command_xy[:, 0]),
+        )
+        foot_advance = torch.stack(
+            (
+                travel_sign
+                * (
+                    foot_relative_yaw[:, 0, 0]
+                    - foot_relative_yaw[:, 1, 0]
+                ),
+                travel_sign
+                * (
+                    foot_relative_yaw[:, 1, 0]
+                    - foot_relative_yaw[:, 0, 0]
+                ),
+            ),
+            dim=1,
+        )
+        forward_progress = root_pos_w[:, 0] - env_origins[:, 0]
+        self._max_forward_progress = torch.maximum(
+            self._max_forward_progress,
+            forward_progress,
+        )
+        if EVAL_OBSTACLE_TERRAIN:
+            # The anchored box spans x=[0.85, 1.15] m relative to each
+            # terrain origin. Count a controlled crossing only when the
+            # pelvis has passed it while upright and near the commanded
+            # planar velocity; retain raw progress as a separate diagnostic.
+            progressed_past = forward_progress > 1.35
+            self._obstacle_progressed_past |= progressed_past
+            upright = gravity_b[:, 2] < -0.85
+            controlled_velocity = (
+                torch.linalg.vector_norm(
+                    root_lin_vel_yaw[:, :2] - command_xy,
+                    dim=1,
+                )
+                < 0.35
+            )
+            self._obstacle_crossed |= (
+                progressed_past & upright & controlled_velocity
+            )
+            foot_forward_from_origin = (
+                body_pos_w[:, self._distal_foot_body_ids, 0]
+                - env_origins[:, None, 0]
+            )
+            foot_in_obstacle_zone = (
+                (foot_forward_from_origin >= 0.75)
+                & (foot_forward_from_origin <= 1.25)
+            )
+            self._obstacle_zone_seen |= torch.any(
+                foot_in_obstacle_zone, dim=1
+            )
+            foot_height_from_origin = (
+                body_pos_w[:, self._distal_foot_body_ids, 2]
+                - env_origins[:, None, 2]
+            )
+            zone_height = torch.where(
+                foot_in_obstacle_zone,
+                foot_height_from_origin,
+                torch.full_like(foot_height_from_origin, float("-inf")),
+            )
+            self._obstacle_zone_max_foot_height = torch.maximum(
+                self._obstacle_zone_max_foot_height,
+                zone_height,
+            )
         shoulder_offset = (
             joint_pos[:, self._shoulder_joint_ids]
             - default_joint_pos[:, self._shoulder_joint_ids]
@@ -935,6 +1391,46 @@ class DeterministicEvalWrapper(gym.Wrapper):
         self._foot_lateral_order_violation_steps += (
             foot_lateral_order_violation
         )
+        self._severe_foot_overlap_steps += severe_foot_overlap
+        self._knee_position += knee_position
+        self._knee_swing_position += (
+            knee_position * knee_swing_mask.float()
+        )
+        self._knee_stance_position += (
+            knee_position * knee_stance_mask.float()
+        )
+        self._knee_swing_steps += knee_swing_mask
+        self._knee_stance_steps += knee_stance_mask
+        self._knee_min = torch.minimum(self._knee_min, knee_position)
+        self._knee_max = torch.maximum(self._knee_max, knee_position)
+        self._phase_joint_position += phase_joint_position
+        self._phase_joint_swing_position += (
+            phase_joint_position * phase_joint_swing_mask.float()
+        )
+        self._phase_joint_stance_position += (
+            phase_joint_position * phase_joint_stance_mask.float()
+        )
+        self._phase_joint_swing_steps += phase_joint_swing_mask
+        self._phase_joint_stance_steps += phase_joint_stance_mask
+        self._torso_roll += torso_roll
+        self._torso_roll_abs += torch.abs(torso_roll)
+        self._torso_roll_squared += torch.square(torso_roll)
+        self._torso_roll_sin += torso_roll * phase_sin
+        self._torso_roll_cos += torso_roll * phase_cos
+        self._torso_roll_positive_steps += torso_roll > 0.0
+        self._foot_lateral_min = torch.minimum(
+            self._foot_lateral_min,
+            foot_lateral_position,
+        )
+        self._foot_lateral_max = torch.maximum(
+            self._foot_lateral_max,
+            foot_lateral_position,
+        )
+        self._foot_position_yaw_xy += foot_relative_yaw[:, :, :2]
+        self._late_swing_foot_advance += (
+            foot_advance * late_swing_mask.float()
+        )
+        self._late_swing_foot_steps += late_swing_mask
         if POSE_SEQUENCE and self._pose_offsets is not None:
             depth, _ = pose_sequence_reference(self._base)
             target = (
@@ -1233,6 +1729,184 @@ class DeterministicEvalWrapper(gym.Wrapper):
                     .sum()
                     .item()
                 )
+                self._severe_foot_overlap_fraction_sum += float(
+                    (
+                        self._severe_foot_overlap_steps[evaluated_ids]
+                        / self._lengths[evaluated_ids]
+                    )
+                    .sum()
+                    .item()
+                )
+                contact_fraction = (
+                    self._leg_contact_steps[evaluated_ids]
+                    / self._lengths[evaluated_ids].unsqueeze(1)
+                )
+                self._leg_contact_fraction_sum += contact_fraction.sum(dim=0)
+                self._leg_touchdown_count_sum += self._leg_touchdown_count[
+                    evaluated_ids
+                ].sum(dim=0)
+                self._leg_stride_interval_total += (
+                    self._leg_stride_interval_sum[evaluated_ids]
+                ).sum(dim=0)
+                self._leg_stride_interval_samples += (
+                    self._leg_stride_interval_count[evaluated_ids]
+                ).sum(dim=0)
+                self._leg_flight_time_total += self._leg_flight_time_sum[
+                    evaluated_ids
+                ].sum(dim=0)
+                self._leg_flight_samples += self._leg_flight_count[
+                    evaluated_ids
+                ].sum(dim=0)
+                episode_flight_mean = (
+                    self._leg_flight_time_sum[evaluated_ids]
+                    / torch.clamp(
+                        self._leg_flight_count[evaluated_ids],
+                        min=1.0,
+                    )
+                )
+                both_flights_observed = torch.all(
+                    self._leg_flight_count[evaluated_ids] > 0,
+                    dim=1,
+                )
+                self._flight_time_abs_difference_sum += float(
+                    (
+                        torch.abs(
+                            episode_flight_mean[:, 0]
+                            - episode_flight_mean[:, 1]
+                        )
+                        * both_flights_observed.float()
+                    ).sum().item()
+                )
+                self._contact_duty_abs_difference_sum += float(
+                    torch.abs(
+                        contact_fraction[:, 0] - contact_fraction[:, 1]
+                    ).sum().item()
+                )
+                self._touchdown_count_abs_difference_sum += float(
+                    torch.abs(
+                        self._leg_touchdown_count[evaluated_ids, 0]
+                        - self._leg_touchdown_count[evaluated_ids, 1]
+                    ).sum().item()
+                )
+                evaluated_lengths_2d = self._lengths[
+                    evaluated_ids
+                ].unsqueeze(1)
+                self._knee_position_sum += (
+                    self._knee_position[evaluated_ids]
+                    / evaluated_lengths_2d
+                ).sum(dim=0)
+                self._knee_swing_position_sum += (
+                    self._knee_swing_position[evaluated_ids]
+                    / torch.clamp(
+                        self._knee_swing_steps[evaluated_ids],
+                        min=1.0,
+                    )
+                ).sum(dim=0)
+                self._knee_stance_position_sum += (
+                    self._knee_stance_position[evaluated_ids]
+                    / torch.clamp(
+                        self._knee_stance_steps[evaluated_ids],
+                        min=1.0,
+                    )
+                ).sum(dim=0)
+                self._knee_range_sum += (
+                    self._knee_max[evaluated_ids]
+                    - self._knee_min[evaluated_ids]
+                ).sum(dim=0)
+                self._phase_joint_position_sum += (
+                    self._phase_joint_position[evaluated_ids]
+                    / evaluated_lengths_2d
+                ).sum(dim=0)
+                self._phase_joint_swing_position_sum += (
+                    self._phase_joint_swing_position[evaluated_ids]
+                    / torch.clamp(
+                        self._phase_joint_swing_steps[evaluated_ids],
+                        min=1.0,
+                    )
+                ).sum(dim=0)
+                self._phase_joint_stance_position_sum += (
+                    self._phase_joint_stance_position[evaluated_ids]
+                    / torch.clamp(
+                        self._phase_joint_stance_steps[evaluated_ids],
+                        min=1.0,
+                    )
+                ).sum(dim=0)
+                self._torso_roll_sum += float(
+                    (
+                        self._torso_roll[evaluated_ids]
+                        / self._lengths[evaluated_ids]
+                    ).sum().item()
+                )
+                self._torso_roll_abs_sum += float(
+                    (
+                        self._torso_roll_abs[evaluated_ids]
+                        / self._lengths[evaluated_ids]
+                    ).sum().item()
+                )
+                self._torso_roll_squared_sum += float(
+                    (
+                        self._torso_roll_squared[evaluated_ids]
+                        / self._lengths[evaluated_ids]
+                    ).sum().item()
+                )
+                self._torso_roll_sin_coefficient_sum += float(
+                    (
+                        2.0
+                        * self._torso_roll_sin[evaluated_ids]
+                        / self._lengths[evaluated_ids]
+                    ).sum().item()
+                )
+                self._torso_roll_cos_coefficient_sum += float(
+                    (
+                        2.0
+                        * self._torso_roll_cos[evaluated_ids]
+                        / self._lengths[evaluated_ids]
+                    ).sum().item()
+                )
+                self._torso_roll_positive_fraction_sum += float(
+                    (
+                        self._torso_roll_positive_steps[evaluated_ids]
+                        / self._lengths[evaluated_ids]
+                    ).sum().item()
+                )
+                self._foot_lateral_excursion_sum += (
+                    self._foot_lateral_max[evaluated_ids]
+                    - self._foot_lateral_min[evaluated_ids]
+                ).sum(dim=0)
+                self._foot_position_yaw_xy_sum += (
+                    self._foot_position_yaw_xy[evaluated_ids]
+                    / self._lengths[evaluated_ids, None, None]
+                ).sum(dim=0)
+                self._late_swing_foot_advance_sum += (
+                    self._late_swing_foot_advance[evaluated_ids]
+                    / torch.clamp(
+                        self._late_swing_foot_steps[evaluated_ids],
+                        min=1.0,
+                    )
+                ).sum(dim=0)
+                self._max_forward_progress_sum += float(
+                    self._max_forward_progress[evaluated_ids].sum().item()
+                )
+                if EVAL_OBSTACLE_TERRAIN:
+                    self._obstacle_crossed_episodes += int(
+                        self._obstacle_crossed[evaluated_ids].sum().item()
+                    )
+                    self._obstacle_progressed_past_episodes += int(
+                        self._obstacle_progressed_past[evaluated_ids]
+                        .sum()
+                        .item()
+                    )
+                    self._obstacle_zone_seen_episodes += int(
+                        self._obstacle_zone_seen[evaluated_ids].sum().item()
+                    )
+                    obstacle_heights = self._obstacle_zone_max_foot_height[
+                        evaluated_ids
+                    ]
+                    self._obstacle_zone_max_foot_height_sum += torch.where(
+                        torch.isfinite(obstacle_heights),
+                        obstacle_heights,
+                        torch.zeros_like(obstacle_heights),
+                    ).sum(dim=0)
                 self._pose_joint_mse_sum += float(
                     (self._pose_joint_mse[evaluated_ids] / self._lengths[evaluated_ids]).sum().item()
                 )
@@ -1303,6 +1977,44 @@ class DeterministicEvalWrapper(gym.Wrapper):
             self._foot_min_lateral_separation[done_ids] = float("inf")
             self._foot_clearance_violation_steps[done_ids] = 0.0
             self._foot_lateral_order_violation_steps[done_ids] = 0.0
+            self._severe_foot_overlap_steps[done_ids] = 0.0
+            self._leg_contact_steps[done_ids] = 0.0
+            self._leg_touchdown_count[done_ids] = 0.0
+            self._leg_stride_interval_sum[done_ids] = 0.0
+            self._leg_stride_interval_count[done_ids] = 0.0
+            self._leg_flight_time_sum[done_ids] = 0.0
+            self._leg_flight_count[done_ids] = 0.0
+            self._last_leg_touchdown_step[done_ids] = -1
+            self._leg_air_steps[done_ids] = 0
+            self._was_leg_contact[done_ids] = False
+            self._knee_position[done_ids] = 0.0
+            self._knee_swing_position[done_ids] = 0.0
+            self._knee_stance_position[done_ids] = 0.0
+            self._knee_swing_steps[done_ids] = 0.0
+            self._knee_stance_steps[done_ids] = 0.0
+            self._knee_min[done_ids] = float("inf")
+            self._knee_max[done_ids] = float("-inf")
+            self._phase_joint_position[done_ids] = 0.0
+            self._phase_joint_swing_position[done_ids] = 0.0
+            self._phase_joint_stance_position[done_ids] = 0.0
+            self._phase_joint_swing_steps[done_ids] = 0.0
+            self._phase_joint_stance_steps[done_ids] = 0.0
+            self._torso_roll[done_ids] = 0.0
+            self._torso_roll_abs[done_ids] = 0.0
+            self._torso_roll_squared[done_ids] = 0.0
+            self._torso_roll_sin[done_ids] = 0.0
+            self._torso_roll_cos[done_ids] = 0.0
+            self._torso_roll_positive_steps[done_ids] = 0.0
+            self._foot_lateral_min[done_ids] = float("inf")
+            self._foot_lateral_max[done_ids] = float("-inf")
+            self._foot_position_yaw_xy[done_ids] = 0.0
+            self._late_swing_foot_advance[done_ids] = 0.0
+            self._late_swing_foot_steps[done_ids] = 0.0
+            self._obstacle_crossed[done_ids] = False
+            self._obstacle_progressed_past[done_ids] = False
+            self._obstacle_zone_seen[done_ids] = False
+            self._obstacle_zone_max_foot_height[done_ids] = float("-inf")
+            self._max_forward_progress[done_ids] = float("-inf")
             self._pose_joint_mse[done_ids] = 0.0
             self._pose_depth_abs_error[done_ids] = 0.0
             self._pose_height_abs_error[done_ids] = 0.0
@@ -1453,7 +2165,61 @@ class DeterministicEvalWrapper(gym.Wrapper):
                 ),
                 "gait_period_s": EVAL_GAIT_PERIOD,
                 "plane_only": PLANE_ONLY,
+                "obstacle_terrain": EVAL_OBSTACLE_TERRAIN,
+                "obstacle_crossing_rate": (
+                    self._obstacle_crossed_episodes / self._episodes
+                    if EVAL_OBSTACLE_TERRAIN
+                    else None
+                ),
+                "obstacle_progressed_past_rate": (
+                    self._obstacle_progressed_past_episodes / self._episodes
+                    if EVAL_OBSTACLE_TERRAIN
+                    else None
+                ),
+                "obstacle_zone_reach_rate": (
+                    self._obstacle_zone_seen_episodes / self._episodes
+                    if EVAL_OBSTACLE_TERRAIN
+                    else None
+                ),
+                "mean_obstacle_zone_max_foot_height_m": (
+                    (
+                        self._obstacle_zone_max_foot_height_sum
+                        / self._episodes
+                    ).tolist()
+                    if EVAL_OBSTACLE_TERRAIN
+                    else None
+                ),
+                "mean_episode_max_forward_progress_m": (
+                    self._max_forward_progress_sum / self._episodes
+                ),
                 "pushes_disabled": DISABLE_PUSHES,
+                "push_interval_s": (
+                    None
+                    if DISABLE_PUSHES
+                    else float(
+                        os.environ.get("DROPBEAR_PUSH_INTERVAL_S", "5.0")
+                    )
+                ),
+                "push_forward_velocity_mps": (
+                    None
+                    if DISABLE_PUSHES
+                    else float(
+                        os.environ.get(
+                            "DROPBEAR_PUSH_FORWARD_VELOCITY",
+                            "0.5",
+                        )
+                    )
+                ),
+                "push_lateral_velocity_mps": (
+                    None
+                    if DISABLE_PUSHES
+                    else float(
+                        os.environ.get(
+                            "DROPBEAR_PUSH_LATERAL_VELOCITY",
+                            "0.5",
+                        )
+                    )
+                ),
                 "reciprocal_shoulder_action_projection": (
                     SHOULDER_COUNTERWEIGHT_SCALE is not None
                 ),
@@ -1461,6 +2227,7 @@ class DeterministicEvalWrapper(gym.Wrapper):
                     SHOULDER_COUNTERWEIGHT_SCALE
                 ),
                 "actor_base_lin_vel_feedback": ACTOR_BASE_LIN_VEL,
+                "policy_mirror_projection": POLICY_MIRROR_PROJECTION,
                 "reset_joint_position_range": RESET_JOINT_POSITION_RANGE,
                 "reset_joint_velocity_range": RESET_JOINT_VELOCITY_RANGE,
                 "reset_policy_joints_only": RESET_POLICY_JOINTS_ONLY,
@@ -1614,10 +2381,107 @@ class DeterministicEvalWrapper(gym.Wrapper):
                     self._foot_lateral_order_violation_fraction_sum
                     / self._episodes
                 ),
+                "mean_severe_foot_overlap_fraction": (
+                    self._severe_foot_overlap_fraction_sum / self._episodes
+                ),
+                "mean_leg_contact_fraction": (
+                    self._leg_contact_fraction_sum / self._episodes
+                ).tolist(),
+                "mean_contact_duty_abs_difference": (
+                    self._contact_duty_abs_difference_sum / self._episodes
+                ),
+                "mean_leg_touchdowns_per_episode": (
+                    self._leg_touchdown_count_sum / self._episodes
+                ).tolist(),
+                "mean_touchdown_count_abs_difference": (
+                    self._touchdown_count_abs_difference_sum / self._episodes
+                ),
+                "mean_leg_stride_interval_s": (
+                    self._leg_stride_interval_total
+                    / torch.clamp(
+                        self._leg_stride_interval_samples,
+                        min=1.0,
+                    )
+                ).tolist(),
+                "mean_leg_flight_time_s": (
+                    self._leg_flight_time_total
+                    / torch.clamp(self._leg_flight_samples, min=1.0)
+                ).tolist(),
+                "mean_flight_time_abs_difference_s": (
+                    self._flight_time_abs_difference_sum / self._episodes
+                ),
+                "knee_joint_names": self._knee_joint_names,
+                "mean_knee_position_rad": (
+                    self._knee_position_sum / self._episodes
+                ).tolist(),
+                "mean_swing_knee_position_rad": (
+                    self._knee_swing_position_sum / self._episodes
+                ).tolist(),
+                "mean_stance_knee_position_rad": (
+                    self._knee_stance_position_sum / self._episodes
+                ).tolist(),
+                "mean_knee_swing_stance_delta_rad": (
+                    (
+                        self._knee_swing_position_sum
+                        - self._knee_stance_position_sum
+                    )
+                    / self._episodes
+                ).tolist(),
+                "mean_episode_knee_range_rad": (
+                    self._knee_range_sum / self._episodes
+                ).tolist(),
+                "phase_joint_names": self._phase_joint_names,
+                "mean_phase_joint_position_rad": (
+                    self._phase_joint_position_sum / self._episodes
+                ).tolist(),
+                "mean_phase_joint_swing_position_rad": (
+                    self._phase_joint_swing_position_sum / self._episodes
+                ).tolist(),
+                "mean_phase_joint_stance_position_rad": (
+                    self._phase_joint_stance_position_sum / self._episodes
+                ).tolist(),
+                "mean_phase_joint_swing_stance_delta_rad": (
+                    (
+                        self._phase_joint_swing_position_sum
+                        - self._phase_joint_stance_position_sum
+                    )
+                    / self._episodes
+                ).tolist(),
+                "mean_torso_roll_rad": (
+                    self._torso_roll_sum / self._episodes
+                ),
+                "mean_abs_torso_roll_rad": (
+                    self._torso_roll_abs_sum / self._episodes
+                ),
+                "rms_torso_roll_rad": (
+                    self._torso_roll_squared_sum / self._episodes
+                ) ** 0.5,
+                "mean_episode_foot_lateral_excursion_m": (
+                    self._foot_lateral_excursion_sum / self._episodes
+                ).tolist(),
+                "mean_foot_position_yaw_frame_xy_m": (
+                    self._foot_position_yaw_xy_sum / self._episodes
+                ).tolist(),
+                "mean_late_swing_foot_advance_m": (
+                    self._late_swing_foot_advance_sum / self._episodes
+                ).tolist(),
                 "mean_pose_joint_rmse_rad": (
                     (self._pose_joint_mse_sum / self._episodes) ** 0.5
                     if POSE_SEQUENCE
                     else None
+                ),
+                "mean_torso_roll_sin_coefficient_rad": (
+                    self._torso_roll_sin_coefficient_sum / self._episodes
+                ),
+                "mean_torso_roll_cos_coefficient_rad": (
+                    self._torso_roll_cos_coefficient_sum / self._episodes
+                ),
+                "mean_torso_roll_fundamental_amplitude_rad": math.hypot(
+                    self._torso_roll_sin_coefficient_sum / self._episodes,
+                    self._torso_roll_cos_coefficient_sum / self._episodes,
+                ),
+                "mean_torso_roll_positive_fraction": (
+                    self._torso_roll_positive_fraction_sum / self._episodes
                 ),
                 "mean_pose_depth_abs_error": (
                     self._pose_depth_abs_error_sum / self._episodes
@@ -1735,6 +2599,20 @@ def make_evaluation_env(env_id: str, *args: Any, **kwargs: Any) -> gym.Env:
             env_cfg.commands.base_velocity.heading_command = False
         env_cfg.curriculum.lin_vel_cmd_levels = None
         env_cfg.curriculum.terrain_levels = None
+        if EVAL_OBSTACLE_TERRAIN:
+            if PLANE_ONLY:
+                raise ValueError(
+                    "--eval-obstacle-terrain conflicts with --eval-plane"
+                )
+            generator = env_cfg.scene.terrain.terrain_generator
+            generator.sub_terrains["flat"].proportion = 0.0
+            generator.sub_terrains["forward_box"].proportion = 1.0
+            generator.num_rows = 2
+            generator.num_cols = max(
+                1,
+                math.ceil(env_cfg.scene.num_envs / generator.num_rows),
+            )
+            env_cfg.scene.terrain.max_init_terrain_level = 1
         if DISABLE_PUSHES:
             env_cfg.events.push_robot = None
         if PLANE_ONLY:

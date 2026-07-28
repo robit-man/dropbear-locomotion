@@ -12,6 +12,10 @@ from isaaclab.envs.mdp.actions.actions_cfg import JointPositionActionCfg
 from isaaclab.utils import configclass
 
 if TYPE_CHECKING:
+    from .gait_actions import (
+        GaitKneeBlendJointPositionAction,
+        GaitMirrorTransferJointPositionAction,
+    )
     from .pose_actions import PoseResidualJointPositionAction
     from .shoulder_actions import ReciprocalShoulderJointPositionAction
 
@@ -57,4 +61,43 @@ class PoseResidualJointPositionActionCfg(JointPositionActionCfg):
     }
     pose_cycle_s: float = 16.0
     residual_scale: float = 1.0
+    command_name: str = "base_velocity"
+
+
+@configclass
+class GaitKneeBlendJointPositionActionCfg(JointPositionActionCfg):
+    """Configure the soft, phase-aware bilateral knee flexion guide."""
+
+    class_type: type[GaitKneeBlendJointPositionAction] | str = (
+        "{DIR}.gait_actions:GaitKneeBlendJointPositionAction"
+    )
+    guide_strength: float = float(
+        os.environ.get("DROPBEAR_GAIT_KNEE_GUIDE_STRENGTH", "0.25")
+    )
+    period: float = float(os.environ.get("DROPBEAR_GAIT_PERIOD", "0.60"))
+    stance_threshold: float = 0.55
+    reference_speed: float = float(
+        os.environ.get("DROPBEAR_KNEE_REFERENCE_SPEED", "0.50")
+    )
+    stance_offset: float = float(
+        os.environ.get("DROPBEAR_KNEE_STANCE_OFFSET", "-0.28")
+    )
+    swing_bend_offset_at_reference: float = float(
+        os.environ.get("DROPBEAR_KNEE_SWING_BEND_OFFSET", "0.40")
+    )
+    command_name: str = "base_velocity"
+
+
+@configclass
+class GaitMirrorTransferJointPositionActionCfg(JointPositionActionCfg):
+    """Configure bounded cross-leg, half-cycle gait pose transfer."""
+
+    class_type: type[GaitMirrorTransferJointPositionAction] | str = (
+        "{DIR}.gait_actions:GaitMirrorTransferJointPositionAction"
+    )
+    transfer_strength: float = float(
+        os.environ.get("DROPBEAR_GAIT_MIRROR_TRANSFER_STRENGTH", "0.20")
+    )
+    period: float = float(os.environ.get("DROPBEAR_GAIT_PERIOD", "0.60"))
+    stance_threshold: float = 0.55
     command_name: str = "base_velocity"

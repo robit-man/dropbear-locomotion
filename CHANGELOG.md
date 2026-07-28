@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.2.0 — 2026-07-27
+
+Experimental terrain and live-training update.
+
+- Released the Stage 65b checkpoint at iteration 10479 and its terrain-scan
+  branch parent at iteration 10280.
+- Expanded actor/critic observations to 162/176 values with a 104-sample
+  terrain-height scan and a zero-output checkpoint adapter.
+- Added 35/65 flat/anchored-box terrain generation with curriculum difficulty.
+- Added bilateral timing, alternating-knee, step-through, foot-flight,
+  pendulum-roll, inter-foot approach, and late-swing touchdown shaping.
+- Added cardinal velocity weighting and survival-gated speed curricula through
+  1.0 m/s.
+- Added real training-environment state passthrough to the split-GPU viewer.
+- Added a `MANUAL CONTROL` / `TRAIN LIVE • DR` button, saved-state mode
+  switching, live terrain/mass/friction telemetry, and smoothed trainer-state
+  rendering.
+- Published the final live interface screenshot, Stage 65b metrics plot,
+  resolved configs, TensorBoard history, and machine-readable intermediate
+  evaluations.
+
 ## v0.1.0 — 2026-07-27
 
 First public checkpoint release.

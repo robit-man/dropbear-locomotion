@@ -1,0 +1,36 @@
+{
+  "checkpoint": "model_10479.pt",
+  "run": "stage65b_low_obstacle_live_preview",
+  "status": "experimental_learning_checkpoint",
+  "iteration": 10479,
+  "parallel_environments": 512,
+  "command_mps": {
+    "vx": 0.2,
+    "vy": 0.0,
+    "yaw_rate": 0.0
+  },
+  "terrain": {
+    "flat_proportion": 0.35,
+    "anchored_forward_box_proportion": 0.65,
+    "box_height_range_m": [0.03, 0.14],
+    "mean_curriculum_level_final": 2.5704753398895264
+  },
+  "final_training_metrics": {
+    "mean_reward": 189.6350860595703,
+    "mean_episode_length_steps": 736.2000122070312,
+    "timeout_fraction": 0.8446452021598816,
+    "bad_orientation_fraction": 0.1553548276424408,
+    "feet_overlap_fraction": 0.0,
+    "planar_velocity_error_mps": 0.2579777240753174,
+    "linear_tracking_reward": 0.6572291254997253,
+    "alternating_knees_reward": 4.14508581161499,
+    "alternating_step_through_reward": 4.959570407867432,
+    "feet_self_interaction_penalty": -0.41129201650619507,
+    "feet_approach_penalty": -2.2932002544403076,
+    "value_loss": 27.72429656982422
+  },
+  "convergence": {
+    "claimed": false,
+    "reason": "The reward and episode horizon had not plateaued over the final 20 updates."
+  }
+}

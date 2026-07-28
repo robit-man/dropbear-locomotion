@@ -4,7 +4,7 @@ title: "Dropbear Locomotion: COM-Guided Humanoid Control in Isaac Lab"
 type: software
 authors:
   - family-names: "Hyperspawn Robotics"
-version: 0.1.0
+version: 0.2.0
 date-released: 2026-07-27
 license: CC-BY-NC-SA-4.0
 repository-code: "https://github.com/robit-man/dropbear-locomotion"

@@ -1,0 +1,59 @@
+seed: 107
+device: cuda:0
+num_steps_per_env: 24
+max_iterations: 100
+empirical_normalization: {}
+obs_groups: {}
+clip_actions: null
+check_for_nan: true
+save_interval: 10
+experiment_name: dropbear_velocity
+run_name: stage65b_low_obstacle_live_preview
+logger: tensorboard
+neptune_project: isaaclab
+wandb_project: isaaclab
+resume: true
+load_run: 2026-07-27_21-34-50_stage65_low_obstacle_heightscan_forward020
+load_checkpoint: model_10380.pt
+class_name: OnPolicyRunner
+actor:
+  class_name: MLPModel
+  hidden_dims:
+  - 512
+  - 256
+  - 128
+  activation: elu
+  obs_normalization: true
+  distribution_cfg:
+    class_name: GaussianDistribution
+    init_std: 1.0
+    std_type: scalar
+critic:
+  class_name: MLPModel
+  hidden_dims:
+  - 512
+  - 256
+  - 128
+  activation: elu
+  obs_normalization: true
+  distribution_cfg: null
+algorithm:
+  class_name: PPO
+  num_learning_epochs: 5
+  num_mini_batches: 4
+  learning_rate: 3.0e-06
+  schedule: fixed
+  gamma: 0.99
+  lam: 0.95
+  entropy_coef: 0.001
+  desired_kl: 0.01
+  max_grad_norm: 1.0
+  optimizer: adam
+  value_loss_coef: 1.0
+  use_clipped_value_loss: true
+  clip_param: 0.2
+  normalize_advantage_per_mini_batch: false
+  share_cnn_encoders: false
+  rnd_cfg: null
+  symmetry_cfg: null
+policy: {}

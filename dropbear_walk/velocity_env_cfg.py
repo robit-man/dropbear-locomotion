@@ -73,6 +73,7 @@ from .mdp import (  # noqa: F401 — all referenced by string in configclass fie
     UniformLevelVelocityCommandCfg,
 )
 from . import mdp
+from .obstacle_terrain import ForwardBoxTerrainCfg
 
 
 NON_WALK_JOINTS = [
@@ -96,27 +97,44 @@ COM_VERTICAL_VELOCITY_ERROR_SCALE = float(
     os.environ.get("DROPBEAR_COM_VERTICAL_VELOCITY_ERROR_SCALE", "0.10")
 )
 GAIT_PERIOD = float(os.environ.get("DROPBEAR_GAIT_PERIOD", "0.60"))
+OBSTACLE_TERRAIN = os.environ.get("DROPBEAR_OBSTACLE_TERRAIN") == "1"
+TERRAIN_HEIGHT_SCAN = (
+    os.environ.get("DROPBEAR_TERRAIN_HEIGHT_SCAN") == "1"
+    or OBSTACLE_TERRAIN
+)
 
 
 # -----------------------------------------------------------------------------
 # Terrain
 # -----------------------------------------------------------------------------
 
+_SUB_TERRAINS = {
+    "flat": terrain_gen.MeshPlaneTerrainCfg(
+        proportion=0.35 if OBSTACLE_TERRAIN else 1.0
+    ),
+}
+if OBSTACLE_TERRAIN:
+    _SUB_TERRAINS["forward_box"] = ForwardBoxTerrainCfg(
+        proportion=0.65,
+        height_range=(0.03, 0.14),
+        forward_distance=1.0,
+        forward_length=0.30,
+        lateral_width=1.40,
+    )
+
 COBBLESTONE_ROAD_CFG = terrain_gen.TerrainGeneratorCfg(
     size=(8.0, 8.0),
     border_width=20.0,
     num_rows=9,
-    num_cols=21,
+    # 9 x 64 = 576 unique tile origins, enough for the 512-environment
+    # obstacle lane without stacking multiple robots on one tile.
+    num_cols=64,
     horizontal_scale=0.1,
     vertical_scale=0.005,
     slope_threshold=0.75,
     difficulty_range=(0.0, 1.0),
     use_cache=False,
-    sub_terrains={
-        # Start 100 % flat. Add rough/stairs patches below once the flat-ground
-        # policy is landing rewards > 0.6 on track_lin_vel_xy.
-        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=1.0),
-    },
+    sub_terrains=_SUB_TERRAINS,
 )
 
 
@@ -152,7 +170,10 @@ class DropbearSceneCfg(InteractiveSceneCfg):
         prim_path=f"{{ENV_REGEX_NS}}/Robot/{TORSO_BODY}",
         offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 20.0)),
         ray_alignment="yaw",
-        pattern_cfg=patterns.GridPatternCfg(resolution=0.1, size=(1.6, 1.0)),
+        pattern_cfg=patterns.GridPatternCfg(
+            resolution=0.2 if TERRAIN_HEIGHT_SCAN else 0.1,
+            size=(2.4, 1.4) if TERRAIN_HEIGHT_SCAN else (1.6, 1.0),
+        ),
         debug_vis=False,
         mesh_prim_paths=["/World/ground"],
     )
@@ -287,8 +308,38 @@ class EventCfg:
     push_robot = EventTerm(
         func=mdp.push_by_setting_velocity,
         mode="interval",
-        interval_range_s=(5.0, 5.0),
-        params={"velocity_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5)}},
+        interval_range_s=(
+            float(os.environ.get("DROPBEAR_PUSH_INTERVAL_S", "5.0")),
+            float(os.environ.get("DROPBEAR_PUSH_INTERVAL_S", "5.0")),
+        ),
+        params={
+            "velocity_range": {
+                "x": (
+                    -float(
+                        os.environ.get(
+                            "DROPBEAR_PUSH_FORWARD_VELOCITY", "0.5"
+                        )
+                    ),
+                    float(
+                        os.environ.get(
+                            "DROPBEAR_PUSH_FORWARD_VELOCITY", "0.5"
+                        )
+                    ),
+                ),
+                "y": (
+                    -float(
+                        os.environ.get(
+                            "DROPBEAR_PUSH_LATERAL_VELOCITY", "0.5"
+                        )
+                    ),
+                    float(
+                        os.environ.get(
+                            "DROPBEAR_PUSH_LATERAL_VELOCITY", "0.5"
+                        )
+                    ),
+                ),
+            }
+        },
     )
 
 
@@ -339,9 +390,17 @@ class ActionsCfg:
         mdp.PoseResidualJointPositionActionCfg
         if os.environ.get("DROPBEAR_POSE_ACTION_RESIDUAL") == "1"
         else (
-            mdp.ReciprocalShoulderJointPositionActionCfg
-            if os.environ.get("DROPBEAR_RECIPROCAL_SHOULDER_ACTIONS") == "1"
-            else mdp.JointPositionActionCfg
+            mdp.GaitMirrorTransferJointPositionActionCfg
+            if os.environ.get("DROPBEAR_GAIT_MIRROR_ACTION_ADAPTER") == "1"
+            else (
+                mdp.GaitKneeBlendJointPositionActionCfg
+                if os.environ.get("DROPBEAR_GAIT_KNEE_ACTION_ADAPTER") == "1"
+                else (
+                    mdp.ReciprocalShoulderJointPositionActionCfg
+                    if os.environ.get("DROPBEAR_RECIPROCAL_SHOULDER_ACTIONS") == "1"
+                    else mdp.JointPositionActionCfg
+                )
+            )
         )
     )(
         asset_name="robot",
@@ -456,6 +515,23 @@ class ObservationsCfg:
                 else None
             )
         )
+        terrain_height_scan = (
+            ObsTerm(
+                func=mdp.height_scan,
+                params={
+                    "sensor_cfg": SceneEntityCfg("height_scanner"),
+                    # Scanner is mounted 20 m above the articulation origin.
+                    # Subtracting that offset yields root-relative terrain
+                    # height: flat ground is near zero and raised boxes are
+                    # negative, which is compact and easy to normalize.
+                    "offset": 20.0,
+                },
+                noise=Unoise(n_min=-0.005, n_max=0.005),
+                clip=(-0.5, 0.5),
+            )
+            if TERRAIN_HEIGHT_SCAN
+            else None
+        )
 
         def __post_init__(self):
             self.enable_corruption = True
@@ -514,6 +590,18 @@ class ObservationsCfg:
                 if os.environ.get("DROPBEAR_POSE_SEQUENCE") == "1"
                 else None
             )
+        )
+        terrain_height_scan = (
+            ObsTerm(
+                func=mdp.height_scan,
+                params={
+                    "sensor_cfg": SceneEntityCfg("height_scanner"),
+                    "offset": 20.0,
+                },
+                clip=(-0.5, 0.5),
+            )
+            if TERRAIN_HEIGHT_SCAN
+            else None
         )
 
         def __post_init__(self):
@@ -771,6 +859,32 @@ class RewardsCfg:
         func=mdp.flat_orientation_l2,
         weight=float(os.environ.get("DROPBEAR_FLAT_ORIENTATION_WEIGHT", "-2.0")),
     )
+    torso_roll_pendulum = RewTerm(
+        func=mdp.torso_roll_pendulum_l2,
+        weight=float(
+            os.environ.get("DROPBEAR_TORSO_PENDULUM_WEIGHT", "0.0")
+        ),
+        params={
+            "period": GAIT_PERIOD,
+            "target_amplitude": float(
+                os.environ.get("DROPBEAR_TORSO_PENDULUM_AMPLITUDE", "0.035")
+            ),
+            "tracking_std": float(
+                os.environ.get("DROPBEAR_TORSO_PENDULUM_STD", "0.08")
+            ),
+            "bias_horizon_s": float(
+                os.environ.get("DROPBEAR_TORSO_ROLL_BIAS_HORIZON", "4.0")
+            ),
+            "bias_std": float(
+                os.environ.get("DROPBEAR_TORSO_ROLL_BIAS_STD", "0.04")
+            ),
+            "warmup_s": float(
+                os.environ.get("DROPBEAR_TORSO_PENDULUM_WARMUP", "1.2")
+            ),
+            "command_name": "base_velocity",
+            "asset_cfg": SceneEntityCfg("robot"),
+        },
+    )
     # base_height_l2 disabled: Dropbear's articulation root "world" is at foot
     # level (z ≈ 0.02). With target_height=1.0 this term gives a constant
     # -9.6 penalty per step regardless of robot behaviour, burying the task
@@ -795,6 +909,43 @@ class RewardsCfg:
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FOOT_BODIES_REGEX),
         },
     )
+    bilateral_contact_timing = RewTerm(
+        func=mdp.bilateral_contact_timing_l2,
+        weight=float(
+            os.environ.get(
+                "DROPBEAR_CONTACT_TIMING_PENALTY_WEIGHT",
+                "0.0",
+            )
+        ),
+        params={
+            "horizon_s": float(
+                os.environ.get("DROPBEAR_CONTACT_TIMING_HORIZON", "4.0")
+            ),
+            "warmup_s": float(
+                os.environ.get("DROPBEAR_CONTACT_TIMING_WARMUP", "1.2")
+            ),
+            "minimum_air_time_s": float(
+                os.environ.get("DROPBEAR_CONTACT_MIN_AIR_TIME", "0.06")
+            ),
+            "duty_std": float(
+                os.environ.get("DROPBEAR_CONTACT_DUTY_STD", "0.12")
+            ),
+            "touchdown_rate_std_hz": float(
+                os.environ.get("DROPBEAR_CONTACT_RATE_STD", "0.45")
+            ),
+            "stride_interval_std_s": float(
+                os.environ.get("DROPBEAR_CONTACT_INTERVAL_STD", "0.08")
+            ),
+            "flight_time_std_s": float(
+                os.environ.get("DROPBEAR_CONTACT_FLIGHT_TIME_STD", "0.06")
+            ),
+            "command_name": "base_velocity",
+            "sensor_cfg": SceneEntityCfg(
+                "contact_forces",
+                body_names=FOOT_BODIES_REGEX,
+            ),
+        },
+    )
     foot_phase_velocity = RewTerm(
         func=mdp.foot_phase_velocity_tracking_exp,
         weight=float(
@@ -814,10 +965,214 @@ class RewardsCfg:
             "lateral_std": float(
                 os.environ.get("DROPBEAR_SWING_FOOT_LATERAL_STD", "0.20")
             ),
+            "balance_mix": float(
+                os.environ.get(
+                    "DROPBEAR_FOOT_PHASE_VELOCITY_BALANCE_MIX",
+                    "0.0",
+                )
+            ),
             "command_name": "base_velocity",
             "asset_cfg": SceneEntityCfg(
                 "robot",
                 body_names=FOOT_BODIES_REGEX,
+                preserve_order=True,
+            ),
+        },
+    )
+    alternating_knees = RewTerm(
+        func=mdp.alternating_knee_tracking_exp,
+        weight=float(
+            os.environ.get("DROPBEAR_ALTERNATING_KNEE_WEIGHT", "0.0")
+        ),
+        params={
+            "period": GAIT_PERIOD,
+            "offset": [0.0, 0.5],
+            "stance_threshold": 0.55,
+            "reference_speed": float(
+                os.environ.get(
+                    "DROPBEAR_KNEE_REFERENCE_SPEED",
+                    "0.50",
+                )
+            ),
+            "stance_offset": float(
+                os.environ.get("DROPBEAR_KNEE_STANCE_OFFSET", "-0.25")
+            ),
+            "swing_bend_offset_at_reference": float(
+                os.environ.get(
+                    "DROPBEAR_KNEE_SWING_BEND_OFFSET",
+                    "0.35",
+                )
+            ),
+            "stance_std": float(
+                os.environ.get("DROPBEAR_KNEE_STANCE_STD", "0.12")
+            ),
+            "swing_std": float(
+                os.environ.get("DROPBEAR_KNEE_SWING_STD", "0.14")
+            ),
+            "balance_mix": float(
+                os.environ.get("DROPBEAR_KNEE_BALANCE_MIX", "0.75")
+            ),
+            "swing_focus_mix": float(
+                os.environ.get("DROPBEAR_KNEE_SWING_FOCUS_MIX", "0.0")
+            ),
+            "leg_weights": [
+                float(os.environ.get("DROPBEAR_KNEE_LEFT_WEIGHT", "1.0")),
+                float(os.environ.get("DROPBEAR_KNEE_RIGHT_WEIGHT", "1.0")),
+            ],
+            "command_name": "base_velocity",
+            "asset_cfg": SceneEntityCfg(
+                "robot",
+                joint_names=[
+                    "LL_knee_actuator_joint",
+                    "RL_knee_actuator_joint",
+                ],
+                preserve_order=True,
+            ),
+        },
+    )
+    alternating_step_through = RewTerm(
+        func=mdp.alternating_step_through_exp,
+        weight=float(
+            os.environ.get("DROPBEAR_ALTERNATING_STEP_THROUGH_WEIGHT", "0.0")
+        ),
+        params={
+            "period": GAIT_PERIOD,
+            "offset": [0.0, 0.5],
+            "stance_threshold": 0.55,
+            "reference_speed": float(
+                os.environ.get("DROPBEAR_STEP_REFERENCE_SPEED", "0.50")
+            ),
+            "step_length_at_reference": float(
+                os.environ.get(
+                    "DROPBEAR_STEP_LENGTH_AT_REFERENCE",
+                    "0.25",
+                )
+            ),
+            "step_length_std": float(
+                os.environ.get("DROPBEAR_STEP_LENGTH_STD", "0.08")
+            ),
+            "leg_weights": [
+                float(os.environ.get("DROPBEAR_STEP_LEFT_WEIGHT", "1.0")),
+                float(os.environ.get("DROPBEAR_STEP_RIGHT_WEIGHT", "1.0")),
+            ],
+            "command_name": "base_velocity",
+            "asset_cfg": SceneEntityCfg(
+                "robot",
+                body_names=DISTAL_FOOT_BODIES,
+                preserve_order=True,
+            ),
+        },
+    )
+    bilateral_step_progress = RewTerm(
+        func=mdp.bilateral_step_progress_exp,
+        weight=float(
+            os.environ.get("DROPBEAR_BILATERAL_STEP_PROGRESS_WEIGHT", "0.0")
+        ),
+        params={
+            "period": GAIT_PERIOD,
+            "offset": [0.0, 0.5],
+            "stance_threshold": 0.55,
+            "late_swing_phase_start": float(
+                os.environ.get(
+                    "DROPBEAR_BILATERAL_LATE_SWING_PHASE_START",
+                    "0.72",
+                )
+            ),
+            "minimum_pass_distance": float(
+                os.environ.get(
+                    "DROPBEAR_BILATERAL_MIN_PASS_DISTANCE",
+                    "0.04",
+                )
+            ),
+            "pass_distance_std": float(
+                os.environ.get(
+                    "DROPBEAR_BILATERAL_PASS_DISTANCE_STD",
+                    "0.02",
+                )
+            ),
+            "knee_stance_offset": float(
+                os.environ.get("DROPBEAR_KNEE_STANCE_OFFSET", "-0.25")
+            ),
+            "minimum_swing_bend": float(
+                os.environ.get(
+                    "DROPBEAR_BILATERAL_MIN_SWING_BEND",
+                    "0.08",
+                )
+            ),
+            "knee_bend_std": float(
+                os.environ.get(
+                    "DROPBEAR_BILATERAL_KNEE_BEND_STD",
+                    "0.025",
+                )
+            ),
+            "velocity_std": float(
+                os.environ.get(
+                    "DROPBEAR_BILATERAL_VELOCITY_STD",
+                    "0.12",
+                )
+            ),
+            "bilateral_mix": float(
+                os.environ.get(
+                    "DROPBEAR_BILATERAL_QUALITY_MIX",
+                    "0.85",
+                )
+            ),
+            "command_name": "base_velocity",
+            "foot_asset_cfg": SceneEntityCfg(
+                "robot",
+                body_names=DISTAL_FOOT_BODIES,
+                preserve_order=True,
+            ),
+            "knee_asset_cfg": SceneEntityCfg(
+                "robot",
+                joint_names=[
+                    "LL_knee_actuator_joint",
+                    "RL_knee_actuator_joint",
+                ],
+                preserve_order=True,
+            ),
+        },
+    )
+    anticipatory_foot_placement = RewTerm(
+        func=mdp.anticipatory_foot_placement_exp,
+        weight=float(
+            os.environ.get(
+                "DROPBEAR_ANTICIPATORY_FOOT_PLACEMENT_WEIGHT",
+                "0.0",
+            )
+        ),
+        params={
+            "period": GAIT_PERIOD,
+            "offset": [0.0, 0.5],
+            "stance_threshold": 0.55,
+            "nominal_forward_center": float(
+                os.environ.get(
+                    "DROPBEAR_FOOT_NOMINAL_FORWARD_CENTER",
+                    "0.087",
+                )
+            ),
+            "nominal_lateral_center": float(
+                os.environ.get(
+                    "DROPBEAR_FOOT_NOMINAL_LATERAL_CENTER",
+                    "-0.196",
+                )
+            ),
+            "nominal_half_width": float(
+                os.environ.get("DROPBEAR_FOOT_NOMINAL_HALF_WIDTH", "0.086")
+            ),
+            "command_lead_time": float(
+                os.environ.get("DROPBEAR_FOOT_COMMAND_LEAD_TIME", "0.25")
+            ),
+            "forward_std": float(
+                os.environ.get("DROPBEAR_FOOT_PLACEMENT_FORWARD_STD", "0.12")
+            ),
+            "lateral_std": float(
+                os.environ.get("DROPBEAR_FOOT_PLACEMENT_LATERAL_STD", "0.08")
+            ),
+            "command_name": "base_velocity",
+            "asset_cfg": SceneEntityCfg(
+                "robot",
+                body_names=DISTAL_FOOT_BODIES,
                 preserve_order=True,
             ),
         },
@@ -1082,6 +1437,28 @@ class TerminationsCfg:
         func=mdp.bad_orientation,
         params={"limit_angle": 0.9},
     )
+    feet_overlap = DoneTerm(
+        func=mdp.feet_overlap,
+        params={
+            "min_distance": float(
+                os.environ.get(
+                    "DROPBEAR_FEET_OVERLAP_TERMINATION_DISTANCE",
+                    "0.0",
+                )
+            ),
+            "min_lateral_separation": float(
+                os.environ.get(
+                    "DROPBEAR_FEET_OVERLAP_TERMINATION_LATERAL_SEPARATION",
+                    "0.0",
+                )
+            ),
+            "asset_cfg": SceneEntityCfg(
+                "robot",
+                body_names=DISTAL_FOOT_BODIES,
+                preserve_order=True,
+            ),
+        },
+    )
     # base_contact = DoneTerm(
     #     func=mdp.illegal_contact,
     #     params={
@@ -1184,6 +1561,11 @@ class DropbearVelocityEnvCfg(ManagerBasedRLEnvCfg):
         # the learned command band through train_dropbear.py instead of
         # silently dropping back to +/-0.1 m/s.
         initial_command_level = os.environ.get("DROPBEAR_INITIAL_COMMAND_LEVEL")
+        cardinal_velocity_curriculum = (
+            initial_command_level is not None
+            and os.environ.get("DROPBEAR_PLANAR_CARDINAL_COMMANDS") == "1"
+        )
+        level = None
         if initial_command_level is not None:
             level = float(initial_command_level)
             limit_ranges = self.commands.base_velocity.limit_ranges
@@ -1225,12 +1607,24 @@ class DropbearVelocityEnvCfg(ManagerBasedRLEnvCfg):
                     "-2 <= minimum <= maximum <= 2"
                 )
             band_ranges = self.commands.base_velocity.ranges
-            band_ranges.lin_vel_x = (low, high)
+            if cardinal_velocity_curriculum:
+                band_ranges.lin_vel_x = (
+                    max(low, -level),
+                    min(high, level),
+                )
+            else:
+                band_ranges.lin_vel_x = (low, high)
             band_ranges.lin_vel_y = (0.0, 0.0)
             band_ranges.ang_vel_z = (0.0, 0.0)
-            self.commands.base_velocity.limit_ranges = band_ranges
+            if cardinal_velocity_curriculum:
+                limit_ranges = self.commands.base_velocity.limit_ranges
+                limit_ranges.lin_vel_x = (low, high)
+                limit_ranges.ang_vel_z = (0.0, 0.0)
+            else:
+                self.commands.base_velocity.limit_ranges = band_ranges
             self.commands.base_velocity.rel_standing_envs = 0.0
-            self.curriculum.lin_vel_cmd_levels = None
+            if not cardinal_velocity_curriculum:
+                self.curriculum.lin_vel_cmd_levels = None
 
         fixed_lateral_speed = os.environ.get(
             "DROPBEAR_FIXED_LATERAL_SPEED"
@@ -1268,10 +1662,21 @@ class DropbearVelocityEnvCfg(ManagerBasedRLEnvCfg):
                     "-2 <= minimum <= maximum <= 2"
                 )
             ranges = self.commands.base_velocity.ranges
-            ranges.lin_vel_y = (low, high)
-            self.commands.base_velocity.limit_ranges = ranges
+            if cardinal_velocity_curriculum:
+                ranges.lin_vel_y = (
+                    max(low, -level),
+                    min(high, level),
+                )
+                self.commands.base_velocity.limit_ranges.lin_vel_y = (
+                    low,
+                    high,
+                )
+            else:
+                ranges.lin_vel_y = (low, high)
+                self.commands.base_velocity.limit_ranges = ranges
             self.commands.base_velocity.rel_standing_envs = 0.0
-            self.curriculum.lin_vel_cmd_levels = None
+            if not cardinal_velocity_curriculum:
+                self.curriculum.lin_vel_cmd_levels = None
 
         if os.environ.get("DROPBEAR_PLANAR_CARDINAL_COMMANDS") == "1":
             ranges = self.commands.base_velocity.ranges
@@ -1284,8 +1689,34 @@ class DropbearVelocityEnvCfg(ManagerBasedRLEnvCfg):
                     "Cardinal commands require lin_vel_y to span zero"
                 )
             self.commands.base_velocity.cardinal_commands = True
+            cardinal_probabilities = tuple(
+                float(
+                    os.environ.get(
+                        environment_name,
+                        "1.0",
+                    )
+                )
+                for environment_name in (
+                    "DROPBEAR_CARDINAL_FORWARD_WEIGHT",
+                    "DROPBEAR_CARDINAL_BACKWARD_WEIGHT",
+                    "DROPBEAR_CARDINAL_LEFT_WEIGHT",
+                    "DROPBEAR_CARDINAL_RIGHT_WEIGHT",
+                )
+            )
+            if (
+                any(weight < 0.0 for weight in cardinal_probabilities)
+                or sum(cardinal_probabilities) <= 0.0
+            ):
+                raise ValueError(
+                    "Cardinal direction weights must be non-negative and "
+                    "have a positive sum"
+                )
+            self.commands.base_velocity.cardinal_probabilities = (
+                cardinal_probabilities
+            )
             self.commands.base_velocity.rel_standing_envs = 0.0
-            self.curriculum.lin_vel_cmd_levels = None
+            if not cardinal_velocity_curriculum:
+                self.curriculum.lin_vel_cmd_levels = None
 
         fixed_yaw_rate = os.environ.get("DROPBEAR_FIXED_YAW_RATE")
         yaw_rate_min = os.environ.get("DROPBEAR_YAW_RATE_MIN")
@@ -1332,7 +1763,25 @@ class DropbearVelocityEnvCfg(ManagerBasedRLEnvCfg):
                 )
             self.commands.base_velocity.rel_standing_envs = fraction
 
+        if OBSTACLE_TERRAIN:
+            # The task-specific box is placed in +X from the tile origin.
+            # Keep starts aligned so a forward command actually approaches
+            # the obstacle; small gait-state diversity still comes from joint
+            # resets and exploration noise.
+            self.events.reset_base.params["pose_range"] = {
+                "x": (0.0, 0.0),
+                "y": (0.0, 0.0),
+                "yaw": (0.0, 0.0),
+            }
+            # Begin on the first two 3--14 cm difficulty rows and let the
+            # existing terrain curriculum promote successful environments.
+            self.scene.terrain.max_init_terrain_level = 1
+
         if os.environ.get("DROPBEAR_PLANE_ONLY") == "1":
+            if OBSTACLE_TERRAIN:
+                raise ValueError(
+                    "Obstacle terrain cannot be combined with plane-only mode"
+                )
             self.scene.terrain.terrain_type = "plane"
             self.scene.terrain.terrain_generator = None
             self.scene.terrain.max_init_terrain_level = 0

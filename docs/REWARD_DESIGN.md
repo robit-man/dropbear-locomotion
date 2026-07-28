@@ -70,6 +70,49 @@ claims. A fraction reports the share of policy steps below its gate. v0.1.0
 still has short low-clearance intervals, particularly during left stepping,
 but no falls or persistent left/right inversion in the reported trials.
 
+### Long-horizon bilateral timing
+
+The post-v0.1 continuation adds `bilateral_contact_timing_l2` to remove a
+step-to gait in which the left foot advances and the right foot meets it while
+the left remains loaded or drags. A four-second exponential history compares
+the legs across four independent quantities:
+
+- contact duty factor;
+- touchdown rate;
+- same-leg stride interval;
+- completed airborne time before each valid touchdown.
+
+Flights shorter than 0.06 seconds are ignored as contact flicker, and the
+first 1.2 seconds after reset are excluded. If one leg completes valid strides
+or flights while the other does not, the missing cycle is penalized directly.
+This is a long-horizon cadence constraint, not an instantaneous requirement
+that both feet have the same contact state.
+
+### Pendulum-like lateral weight transfer
+
+`torso_roll_pendulum_l2` complements the generic flat-orientation cost. It
+penalizes the multi-second mean roll bias while tracking a small sinusoidal
+roll reference locked to the 0.55-second gait phase. The reference peaks near
+the middle of alternating single-support phases and averages to zero, so a
+constant right lean cannot satisfy it. The experimental target amplitude is
+only 0.035 rad (about 2 degrees); larger rocking remains disfavored by the
+existing uprightness term.
+
+### Cardinal motion and lateral recovery
+
+Forward, backward, left, and right commands are sampled as four balanced
+cardinal modes. COM and root velocity errors are evaluated in the robot yaw
+frame, so the same task-space contract applies in every direction. The
+curriculum begins at ±0.2 m/s and expands in 0.1 m/s steps toward the configured
+±1.0 m/s ceiling only after a completed-episode tracking gate passes.
+
+Lateral robustness is introduced separately through bounded, instantaneous
+velocity kicks. A zero forward kick and ±0.25 m/s lateral kick isolates
+side-force recovery from forward-speed learning. The foot-distance,
+anatomical-separation, and approach-speed penalties remain active during these
+recoveries so the policy cannot solve a shove by crossing the feet through
+one another.
+
 ## Arms
 
 Natural shoulder motion is phase-linked to the gait clock and scales with

@@ -36,3 +36,11 @@ class UniformLevelVelocityCommandCfg(UniformVelocityCommandCfg):
 
     cardinal_by_env: bool = False
     """Assign cardinal mode deterministically from the environment index."""
+
+    cardinal_probabilities: tuple[float, float, float, float] = (
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+    )
+    """Relative sampling weights for forward, backward, left, and right."""
