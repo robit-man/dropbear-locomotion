@@ -1,6 +1,6 @@
 # Current Dropbear locomotion execution state
 
-Last updated: `2026-08-24T07:48:17-07:00`
+Last updated: `2026-08-24T07:49:41-07:00`
 Process state at last verification: `NO CUDA PROCESS IS ACTIVE. Stage387 FastTD3 attempt1 is rejected after 2,021,760 global transitions with zero bilateral causal events, and its genuine rejected-output GIF is complete. Stage388 graded-F0 MDP/config integration is host-green; its runner, launcher, and readiness checker now exist but remain unverified and are not authorized for CUDA.`
 Active curriculum stage: `F0 mechanism pivot: fixed-amplitude Stage386 PPO and Stage387 FastTD3 are both rejected. Restart from immutable Stage386 exact zero with a graded support-amplitude and non-vanishing normalized causal-progress acquisition; H0 and physical pushes remain unauthorized.`
 Ledger contract: `dropbear-execution-ledger-v1`
@@ -170158,6 +170158,36 @@ SHA are written here, and an action-journal entry records why it changed.
   `446ad92f...d525f`, push it by fast-forward to `origin/main`, and verify the
   remote ref/tree.  Then record the commit/remote evidence in a follow-up
   ledger entry.
+
+### 2026-08-24T07:49:41-07:00 — Research and governed curriculum are published to public GitHub main
+
+- **Exact publication:** Created documentation-only commit
+  `a6c9f5e1e16c58f323da3b0549f9cec60ce33636` with tree
+  `cc45cb6d034981d291a0bbfa65724b2db3caac2a` and parent
+  `446ad92f117e4fca73c4bf2c9a564252f42a699d`, then pushed it by fast-forward
+  to `github.com/robit-man/dropbear-locomotion.git` `refs/heads/main`.
+  Independent `git ls-remote` and local/remote ref checks all resolve to the
+  exact new commit. GitHub identifies the repository as public and `main` as
+  its default branch.
+- **Published scope:** `203` changed paths: root contributor navigation and
+  governance; collaboration and milestone-publication contracts; the complete
+  `REF-014..062` source/finding/quality corpus and syntheses; all locomotion
+  research, curriculum, directives, reviews, experiments, manifest, and this
+  execution handoff as of its pre-publication boundary. Commit message marks
+  explicit research-only non-authority.
+- **Preservation/public hygiene:** The existing unrelated staged set had
+  `5,634` paths before and after publication with the same name-list digest;
+  none was swept into the commit. No logs, checkpoints, models, CUDA state,
+  secrets, or unverified Stage388 runtime were published. Manifest remains
+  `197` entries at SHA-256
+  `e6ddc0d061319e40722536bdd2a33c5b1963c9db1a592a231ac0beb325a30b97`.
+- **Classification:** `PASS PUBLIC GITHUB MAIN RESEARCH/CURRICULUM MILESTONE /
+  NO POLICY PROMOTION OR CUDA AUTHORITY`.
+- **Provenance:** Pre-entry ledger SHA-256
+  `3b0ca55b045fa80b33f4e4351dff439b6cd9f768ee8a458464dbd97716fb23d7`.
+- **Next authorized action:** Publish this bounded ledger finalization as a
+  second path-scoped fast-forward commit, verify remote `main`, then return to
+  the Stage388 host compile/shell/test/no-CUDA preflight boundary.
 
 ## Stale trailing duplicate notice
 
