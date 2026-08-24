@@ -1,0 +1,12 @@
+ref_id: REF-022
+baseline: MODERATE
+final_grade: MODERATE
+study_design: narrative synthesis of motor-learning and neuroplasticity literature
+downgrades:
+  - no systematic effect estimate for the full set of proposed principles
+  - heterogeneous human and animal evidence
+  - indirectness to robot reinforcement learning
+upgrades:
+  - explicit taxonomy with clinical translations
+  - converges with task-specific practice guidelines and trials
+hedging: Use to structure curriculum and reporting, not to select numeric hyperparameters.

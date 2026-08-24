@@ -1,0 +1,13 @@
+ref_id: REF-047
+baseline: MODERATE
+final_grade: MODERATE
+study_design: accepted perceptive locomotion paper with simulation ablations and hardware terrain trials
+downgrades:
+  - small curated motion dataset
+  - mapping-dependent system
+  - no radial push surface
+upgrades:
+  - accepted peer-reviewed manuscript
+  - generator and tracker-fine-tuning ablations
+  - onboard real-hardware deployment
+hedging: Reserve generator-tracker composition for post-flat-gait terrain work.

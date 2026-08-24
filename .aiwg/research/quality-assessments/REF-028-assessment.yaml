@@ -1,0 +1,13 @@
+ref_id: REF-028
+baseline: HIGH
+final_grade: HIGH
+study_design: assessor-blinded randomized clinical trial with twelve-month follow-up
+downgrades:
+  - high-functioning older-adult population
+  - limited four-session perturbation dose
+  - human lab-to-daily-life transfer is not sim-to-real transfer
+upgrades:
+  - preregistered 140-participant trial
+  - objective distinction between trained laboratory and daily-life outcomes
+  - sustained laboratory adaptation measured at two follow-ups
+hedging: Require held-out perturbation transfer; survival on trained impulses is not general recovery.

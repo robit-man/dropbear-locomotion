@@ -1,0 +1,10 @@
+ref_id: REF-015
+baseline: HIGH
+final_grade: MODERATE
+study_design: peer-reviewed theoretical model with small illustrative human measurements
+downgrades:
+  - indirectness: XCoM assumes linear inverted-pendulum dynamics and near-constant effective leg length
+  - scope: margin concerns instantaneous mechanical capturability, not learned closed-loop orbital stability
+upgrades:
+  - foundational closed-form definition used across biomechanics and robotics
+hedging: Use XCoM and signed margin as observations/diagnostics, not sole walking rewards.

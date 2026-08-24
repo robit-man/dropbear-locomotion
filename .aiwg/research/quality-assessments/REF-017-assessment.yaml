@@ -1,0 +1,13 @@
+ref_id: REF-017
+baseline: HIGH
+final_grade: MODERATE
+study_design: human galvanic-vestibular perturbation experiment plus fitted model
+sample_size: 9
+downgrades:
+  - gait initiation over four steps rather than steady long-horizon walking
+  - small healthy cohort and externally constrained path
+  - sensory perturbation does not directly equal a physical push
+upgrades:
+  - force-plate timing separates early CoP and later foot-placement responses
+  - openly available data
+hedging: Strongly motivates complementary channels; magnitudes and delays require robot-specific identification.

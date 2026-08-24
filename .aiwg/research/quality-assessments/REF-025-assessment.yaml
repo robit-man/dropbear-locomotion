@@ -1,0 +1,12 @@
+ref_id: REF-025
+baseline: HIGH
+final_grade: MODERATE
+study_design: systematic review and meta-analysis of ten randomized trials
+downgrades:
+  - heterogeneous intervention prescriptions and outcomes
+  - modest total sample
+  - sit-to-stand is mechanically indirect to freestanding crouch
+upgrades:
+  - randomized-trial-only inclusion
+  - convergent improvements across balance, mobility, and transition time
+hedging: Use complete repetitive transition cycles; identify Dropbear-specific depth and timing experimentally.

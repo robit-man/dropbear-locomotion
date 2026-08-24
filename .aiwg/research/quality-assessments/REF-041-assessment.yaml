@@ -1,0 +1,12 @@
+ref_id: REF-041
+baseline: MODERATE
+final_grade: MODERATE
+study_design: disturbance-aware PPO with simulation and humanoid hardware tests
+downgrades:
+  - recent preprint
+  - observer delay during impulses
+  - residual aggregation hides bilateral detail
+upgrades:
+  - explicit observer equations and normalization
+  - radial evaluation and physical disturbance demonstrations
+hedging: Use the observer as an auxiliary channel, never the sole event or PONR detector.

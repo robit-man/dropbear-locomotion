@@ -1,0 +1,12 @@
+ref_id: REF-027
+baseline: HIGH
+final_grade: MODERATE
+study_design: small randomized controlled trial
+downgrades:
+  - 46 participants at one center
+  - not all energy, kinetic, or kinematic outcomes improved
+  - visual biofeedback is indirect to actor observation design
+upgrades:
+  - matched conventional gait-training dose
+  - objective plantar-pressure and asymmetry measures
+hedging: Make target error observable and test feedback-off retention; do not simply increase reward gain.

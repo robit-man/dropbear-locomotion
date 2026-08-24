@@ -1,0 +1,13 @@
+ref_id: REF-045
+baseline: MODERATE
+final_grade: MODERATE
+study_design: hierarchical locomotion controller with simulation ablations and hardware demonstrations
+downgrades:
+  - discrete selector and fixed low-level controllers
+  - incomplete radial force-duration surface
+  - model-dependent ZMP proxy
+upgrades:
+  - accepted conference paper with full methods
+  - goal-only and recovery ablations
+  - simulation and physical robot evidence
+hedging: Adopt policy separation and measured switching tests, not the success percentage or a safety guarantee.

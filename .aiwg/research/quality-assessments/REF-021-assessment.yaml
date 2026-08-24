@@ -1,0 +1,12 @@
+ref_id: REF-021
+baseline: HIGH
+final_grade: MODERATE
+study_design: within-subject treadmill perturbation experiment
+sample_size: 13
+downgrades:
+  - small heterogeneous cohort recruited as controls for another study
+  - treadmill belt accelerations do not span all push directions and magnitudes
+  - human strategy is indirect evidence for robot policy design
+upgrades:
+  - directly tests out-of-distribution generalization of a steady-gait mapping
+hedging: A nominal linear foothold law needs bounded nonlinear/residual recovery and directional evaluation.

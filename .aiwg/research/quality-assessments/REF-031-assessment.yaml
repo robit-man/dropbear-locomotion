@@ -1,0 +1,13 @@
+ref_id: REF-031
+baseline: HIGH
+final_grade: MODERATE
+study_design: systematic review with meta-analysis
+downgrades:
+  - heterogeneous split-belt protocols and participant characteristics
+  - randomized controlled evidence was limited
+  - spatial step-length symmetry does not establish temporal or load symmetry
+  - indirect to robot curriculum and policy optimization
+upgrades:
+  - explicit systematic search and pooled analysis
+  - post-training and follow-up outcomes distinguish acquisition from retention
+hedging: Use mirrored targeted error augmentation only after a gait primitive exists, and require challenge-off transfer rather than assuming generalization.

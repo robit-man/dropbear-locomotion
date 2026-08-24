@@ -1,0 +1,12 @@
+ref_id: REF-042
+baseline: MODERATE
+final_grade: LOW-MODERATE
+study_design: recurrent style predictor with PPO simulation comparisons
+downgrades:
+  - recent preprint
+  - incomplete push and base-reward specification
+  - no capture-region or touchdown analysis
+upgrades:
+  - explicit time-indexed comparator
+  - left-right equivariance and curriculum ablation
+hedging: Use only after recovery safety is established and validate style-off versus style-on survival.

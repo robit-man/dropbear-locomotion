@@ -1,0 +1,12 @@
+ref_id: REF-062
+baseline: MODERATE
+final_grade: LOW-MODERATE
+study_design: ALIP-MPC footstep planner with learned residual evaluated in full-body DRACO 3 simulation
+downgrades:
+  - preprint and simulation-only evidence
+  - different controller architecture and robot
+  - no actor-only end-to-end recovery comparison
+upgrades:
+  - primary technical formulation and full-body evaluation
+  - relevant speed, turning, terrain, and robustness outcomes
+hedging: Use only as a declared teacher/proposal architecture; it grants no learned-policy promotion authority.

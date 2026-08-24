@@ -1,0 +1,12 @@
+ref_id: REF-057
+baseline: MODERATE
+final_grade: MODERATE
+study_design: open Isaac-Gym locomotion framework with sim-to-sim and XBot-S/L zero-shot hardware demonstrations
+downgrades:
+  - workshop/preprint evidence rather than full archival peer review
+  - different robot mechanisms and incomplete direct curriculum ablation
+upgrades:
+  - public code and configuration
+  - two physical humanoid platforms
+  - relevant parallel PPO and transfer evidence
+hedging: Treat as evidence for a shared parallel PPO baseline, not permission to skip Dropbear physical gates.

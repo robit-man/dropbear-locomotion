@@ -1,0 +1,14 @@
+ref_id: REF-032
+baseline: HIGH
+final_grade: MODERATE
+study_design: parallel-group randomized controlled trial
+downgrades:
+  - single-center study
+  - participants already had substantial independent standing and walking capacity
+  - temporal symmetry did not improve with spatial symmetry
+  - indirect to robot locomotion acquisition
+upgrades:
+  - tied-belt active comparison
+  - repeated intervention and post-training follow-up
+  - objective gait and functional outcomes
+hedging: Treat differential challenge as a post-acquisition symmetry refinement and require separate temporal, load, and challenge-off retention gates.

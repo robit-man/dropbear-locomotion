@@ -1,0 +1,14 @@
+ref_id: REF-034
+baseline: HIGH
+final_grade: MODERATE
+study_design: single-blind randomized controlled trial
+downgrades:
+  - small reported between-group effects
+  - no clinically significant between-group spatiotemporal gait difference
+  - full numerical results were not available from an open primary full text
+  - human hemiparetic learned non-use is indirect to robot gait asymmetry
+upgrades:
+  - time-matched active comparator
+  - functional, balance, gait-analysis, and six-month outcomes
+  - intervention explicitly combines shaping with a transfer package
+hedging: Shape only a measured missing subtask, preserve bilateral support, and require challenge-off transfer into the complete gait.

@@ -1,0 +1,12 @@
+ref_id: REF-051
+baseline: MODERATE
+final_grade: MODERATE
+study_design: unified command-conditioned whole-body policy with ablations and hardware deployment
+downgrades:
+  - preprint
+  - disturbance test emphasizes survival
+  - command interactions complicate transfer
+upgrades:
+  - broad command and intervention ablations
+  - large vectorized evaluation and hardware evidence
+hedging: Adopt command factorization and arm-cost masking through separately gated stages.

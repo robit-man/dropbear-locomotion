@@ -1,0 +1,12 @@
+ref_id: REF-043
+baseline: LOW
+final_grade: VERY-LOW
+study_design: recent transformer-method preprint
+downgrades:
+  - internally contradictory task and reward descriptions
+  - incomplete disturbance protocol and reward
+  - no code statistics ablations or hardware validation
+  - unexplained numerical ordering
+upgrades:
+  - proposes testable history mode and affordance hypotheses
+hedging: Quarantine all numerical and reward claims; permit only independent hypothesis tests.

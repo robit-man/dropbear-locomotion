@@ -1,0 +1,12 @@
+ref_id: REF-044
+baseline: HIGH
+final_grade: LOW-MODERATE
+study_design: peer-reviewed hierarchical humanoid controller with reported hardware validation
+downgrades:
+  - content review limited to publisher extended abstract
+  - exact math rewards thresholds and ablations unavailable
+  - no direct Dropbear embodiment
+upgrades:
+  - peer-reviewed journal article
+  - independent hardware-oriented architectural corroboration
+hedging: Cite only the hierarchical architecture; do not infer unavailable equations or thresholds.

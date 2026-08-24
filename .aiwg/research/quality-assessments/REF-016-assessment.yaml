@@ -1,0 +1,12 @@
+ref_id: REF-016
+baseline: HIGH
+final_grade: MODERATE
+study_design: within-subject human treadmill perturbation experiment
+sample_size: 10
+downgrades:
+  - small convenience sample of young healthy adults
+  - manual swing-foot perturbations and sacrum proxy for whole-body CoM
+  - one walking speed and right-leg-dominant cohort
+upgrades:
+  - perturbation condition supports causal interpretation beyond steady-state correlation
+hedging: Supports contralateral stance-state conditioning of swing placement, not a literal robot joint controller.

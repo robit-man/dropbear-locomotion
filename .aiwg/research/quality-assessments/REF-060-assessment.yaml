@@ -1,0 +1,12 @@
+ref_id: REF-060
+baseline: HIGH
+final_grade: MODERATE-HIGH
+study_design: peer-reviewed causal sequence model trained on heterogeneous trajectories with real-humanoid deployment
+downgrades:
+  - different robot, dataset, and policy representation
+  - indirect to contact-stage acquisition and physical push recovery
+upgrades:
+  - peer-reviewed NeurIPS main-track publication
+  - real-world zero-shot locomotion and unseen-command evidence
+  - diverse, explicitly described trajectory sources
+hedging: Supports temporal pretraining as an optional proposal lane; it cannot replace actor-only Dropbear evaluation.

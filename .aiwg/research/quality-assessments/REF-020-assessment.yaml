@@ -1,0 +1,11 @@
+ref_id: REF-020
+baseline: HIGH
+final_grade: MODERATE
+study_design: peer-reviewed sim-to-real RL method with physical biped demonstrations
+downgrades:
+  - limited seed and quantitative ablation reporting in the seven-page paper
+  - Cassie action space, PD-gain outputs, and training stack differ from Dropbear
+  - periodic costs can be satisfied without Dropbear-specific support proof unless adapted
+upgrades:
+  - physical hardware demonstration across several gait classes
+hedging: Adopt uncertain phase intervals and explicit phase observation, but retain Dropbear's measured support gates.

@@ -1,0 +1,12 @@
+ref_id: REF-056
+baseline: HIGH
+final_grade: MODERATE-HIGH
+study_design: peer-reviewed unified sequential-contact RL framework with ablations and four real-humanoid tasks
+downgrades:
+  - tasks and morphology differ substantially from Dropbear walking and recovery
+  - does not compare a separately promoted planted-transfer stage
+upgrades:
+  - peer-reviewed proceedings and primary full text
+  - real-robot multi-task evidence without motion priors
+  - explicit contact-stage and end-to-end-policy formulation
+hedging: Use to unify stage semantics inside one actor while retaining Dropbear-specific contact and actor-only gates.

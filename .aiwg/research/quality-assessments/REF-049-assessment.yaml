@@ -1,0 +1,12 @@
+ref_id: REF-049
+baseline: LOW_MODERATE
+final_grade: LOW_MODERATE
+study_design: preprint estimator-policy architecture with simulation ablations and reported long hardware deployment
+downgrades:
+  - no independent replication and broad deployment claims
+  - estimator is a single point of failure
+  - no controlled capture-step evaluation
+upgrades:
+  - explicit reconstruction targets and gradient-cutoff ablation
+  - simulation and physical deployment evidence
+hedging: Adopt estimator separation and fallback design, not the reported reliability level.

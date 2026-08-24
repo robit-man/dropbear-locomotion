@@ -1,0 +1,13 @@
+ref_id: REF-055
+baseline: MODERATE
+final_grade: MODERATE
+study_design: massively parallel off-policy RL with simulation ablations and G1/T1 hardware demonstrations
+downgrades:
+  - preprint rather than peer-reviewed proceedings
+  - different mechanisms, simulator stack, and action interface
+  - reported wall-clock result is hardware and recipe dependent
+upgrades:
+  - open implementation and detailed recipe
+  - two humanoid platforms and sim-to-real demonstrations
+  - explicit domain-randomization, terrain, and perturbation evaluation
+hedging: Use only to authorize an equal-budget algorithm/throughput benchmark; do not transfer the 15-minute ETA to Dropbear.

@@ -1,0 +1,12 @@
+ref_id: REF-018
+baseline: HIGH
+final_grade: MODERATE
+study_design: controlled human treadmill pelvis-perturbation experiment
+sample_size: 10
+downgrades:
+  - small healthy cohort
+  - treadmill and pelvis-force apparatus limit ecological generality
+  - directional responses differ, limiting a single planar control law
+upgrades:
+  - randomized perturbation magnitude and direction at two speeds
+hedging: CoM velocity is an important predictor, but AP and ML recovery should be identified separately.

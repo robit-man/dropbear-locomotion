@@ -1,0 +1,12 @@
+ref_id: REF-050
+baseline: MODERATE
+final_grade: MODERATE
+study_design: learned physics-alignment model with sim-to-sim and real-hardware policy tests
+downgrades:
+  - costly and risky physical data
+  - reduced ankle-only real-data model
+  - delta can absorb plant defects
+upgrades:
+  - multiple simulator and hardware comparisons
+  - official code and detailed staged method
+hedging: Consider only after simulator gates pass and paired hardware data is safely available.

@@ -1,0 +1,11 @@
+ref_id: REF-019
+baseline: HIGH
+final_grade: HIGH
+study_design: analytic controller derivation with simulation and physical biped evaluation
+downgrades:
+  - Cassie morphology and low-level controller differ from Dropbear
+  - reachability and self-collision are not formally guaranteed under disturbances
+upgrades:
+  - direct robot-hardware evidence
+  - explicit step-to-step dynamics, invariant-error analysis, and implementation detail
+hedging: Use the S2S target/residual architecture; identify Dropbear's own reachable set and return map.

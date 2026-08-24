@@ -1,0 +1,13 @@
+ref_id: REF-048
+baseline: MODERATE
+final_grade: MODERATE
+study_design: strict equivariant actor-critic evaluated in simulation and on a G1 robot
+downgrades:
+  - assumes an exactly symmetric MDP
+  - velocity tracking is not capture recovery
+  - limited robot and task diversity
+upgrades:
+  - explicit observation and action transforms
+  - architecture and critic ablations
+  - simulation and real-world results
+hedging: Apply only to a mechanically and numerically verified symmetric subspace.

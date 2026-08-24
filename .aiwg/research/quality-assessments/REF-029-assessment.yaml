@@ -1,0 +1,12 @@
+ref_id: REF-029
+baseline: HIGH
+final_grade: MODERATE
+study_design: randomized biomechanics experiment
+downgrades:
+  - 32 unimpaired participants
+  - one unexpected-slip paradigm
+  - Dropbear has a different arm action space and mass distribution
+upgrades:
+  - randomized arms-free versus constrained comparison
+  - objective three-dimensional CoM and stability measurements
+hedging: Preserve arm authority and score its stabilizing effect; never reward arm amplitude alone.

@@ -1,0 +1,13 @@
+ref_id: REF-035
+baseline: HIGH
+final_grade: MODERATE
+study_design: randomized controlled trial
+downgrades:
+  - small sample
+  - both groups received body-weight support
+  - human treadmill and overground contexts are indirect to simulated assistance
+upgrades:
+  - active context comparison
+  - separate symmetry and functional outcomes
+  - post-intervention retention assessment
+hedging: Treat assisted-context gains as acquisition evidence only and require native flat-task, assistance-off transfer before promotion.

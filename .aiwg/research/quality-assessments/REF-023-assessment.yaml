@@ -1,0 +1,11 @@
+ref_id: REF-023
+baseline: HIGH
+final_grade: HIGH
+study_design: evidence-based clinical practice guideline built from randomized trials
+downgrades:
+  - applies to ambulatory chronic CNS injury rather than acquisition from unstable standing
+  - clinical intensity is not an RL optimization parameter
+upgrades:
+  - systematic search and explicit action statements
+  - strong consistency for task-specific walking practice
+hedging: Treat task-specific stepping as mandatory once safe; do not copy clinical dose numerically.

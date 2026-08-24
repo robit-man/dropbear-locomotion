@@ -1,0 +1,13 @@
+ref_id: REF-036
+baseline: HIGH
+final_grade: LOW
+study_design: single-blind randomized controlled trial
+downgrades:
+  - small three-arm sample
+  - two-week intervention with no reported retention interval
+  - no demonstrated clinical superiority between modes
+  - abstract-only review and low directness to policy optimization
+upgrades:
+  - direct randomized comparison of passive, assistive, and conventional modes
+  - published in 2026 and therefore useful as current corroboration
+hedging: Use this only to reject mode-based assumptions; choose robot assistance by measured valid practice and assistance-off transfer.

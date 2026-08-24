@@ -1,0 +1,13 @@
+ref_id: REF-053
+baseline: MODERATE
+final_grade: MODERATE
+study_design: whole-body dynamic-balance RL with simulation and H1-2 hardware demonstrations
+downgrades:
+  - ZMP objective is a model-dependent proxy rather than a safety proof
+  - terrain locomotion differs from planted support transfer and radial recovery
+  - limited evidence for cross-robot threshold transfer
+upgrades:
+  - peer-reviewed IROS paper
+  - explicit whole-body and dynamic-balance ablations
+  - simulation and physical robot evidence
+hedging: Adopt measured support-relative objectives and actor-critic separation, not source thresholds or a stability guarantee.

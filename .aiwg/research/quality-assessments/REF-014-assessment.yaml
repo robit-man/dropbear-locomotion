@@ -1,0 +1,12 @@
+ref_id: REF-014
+baseline: HIGH
+final_grade: MODERATE
+study_design: peer-reviewed analytic model with secondary human-data comparison
+downgrades:
+  - indirectness: point-mass, massless-leg, instantaneous-step model is not Dropbear
+  - model_mismatch: predicted derivative gains differ from human estimates
+  - imprecision: cadence comparison uses two conditions and was not prospectively designed for the hypothesis
+upgrades:
+  - exact derivation and reproducible code
+  - explicit falsifiable stability condition
+hedging: Use as a design prior and diagnostic framework; do not copy gains.

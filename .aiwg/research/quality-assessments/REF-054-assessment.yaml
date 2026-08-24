@@ -1,0 +1,13 @@
+ref_id: REF-054
+baseline: LOW
+final_grade: LOW
+study_design: cross-embodiment whole-body policy evaluated in simulation and on multiple humanoid platforms
+downgrades:
+  - 2026 preprint and publication status not treated as settled
+  - cross-embodiment tracking is not planted transfer or push recovery
+  - embodiment-specific ranges and implementation details limit replication
+upgrades:
+  - unusually broad simulated and physical robot coverage
+  - explicit physics-consistency constraint on morphology randomization
+  - direct specialist and generalist comparisons
+hedging: Defer morphology-aware priors and randomization until the exact nominal Dropbear policy passes.

@@ -1,0 +1,12 @@
+ref_id: REF-058
+baseline: MODERATE
+final_grade: MODERATE
+study_design: teacher-student whole-body control with feasibility filtering, ablations, code, and hardware demonstrations
+downgrades:
+  - preprint and different humanoid/action representation
+  - indirect to physical catch-step recovery
+upgrades:
+  - deployable student and real-robot demonstrations
+  - explicit teacher, data curation, history, and fine-tuning analysis
+  - open project and code
+hedging: Authorize only a declared training-time reference that is zero at every actor-only promotion gate.

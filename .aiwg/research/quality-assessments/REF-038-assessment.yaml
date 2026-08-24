@@ -1,0 +1,11 @@
+ref_id: REF-038
+baseline: HIGH
+final_grade: MODERATE
+study_design: peer-reviewed constrained MPC simulation study
+downgrades:
+  - recovery advantage depends substantially on a reachable wall
+  - no Dropbear embodiment or learned-policy validation
+upgrades:
+  - large direction and magnitude simulation grid
+  - explicit baseline comparison and mode logic
+hedging: Transfer predictive routing and reachability checks, not wall-dependent success rates or thresholds.

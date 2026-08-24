@@ -1,0 +1,12 @@
+ref_id: REF-037
+baseline: MODERATE
+final_grade: MODERATE
+study_design: reduced-order hybrid MPC with Cassie simulation ablations
+downgrades:
+  - simulation-only evidence
+  - reduced-order dynamics and one robot morphology
+  - no independently reproduced Dropbear result
+upgrades:
+  - explicit constrained mathematics and timing/contact decisions
+  - ablates recovery authorities
+hedging: Adopt the three-authority decomposition, not the reported force limits.

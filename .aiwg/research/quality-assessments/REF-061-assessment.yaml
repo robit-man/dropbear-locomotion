@@ -1,0 +1,13 @@
+ref_id: REF-061
+baseline: MODERATE
+final_grade: LOW-MODERATE
+study_design: history-conditioned RL teacher and online-distilled transformer evaluated under domain shift
+downgrades:
+  - recent preprint with limited direct hardware evidence
+  - different observation/action and task formulation
+  - does not isolate Dropbear-style contact acquisition
+upgrades:
+  - open project, code, data, and checkpoints
+  - explicit perturbation/domain-shift comparisons
+  - directly relevant temporal adaptation hypothesis
+hedging: Use only to justify a bounded history ablation from the immutable parent, never a continuation of rejected Stage385 weights.

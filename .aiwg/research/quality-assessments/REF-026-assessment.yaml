@@ -1,0 +1,11 @@
+ref_id: REF-026
+baseline: MODERATE
+final_grade: MODERATE
+study_design: systematic review of 21 comparative biomechanical studies
+downgrades:
+  - mean methodological quality was 55 percent
+  - primarily observational and heterogeneous measurements
+  - chair seat-off has no direct Dropbear analogue
+upgrades:
+  - phase-stratified synthesis of trunk, load, knee, and stabilization deficits
+hedging: Use phase-specific diagnostics; do not prescribe a human trunk-angle trajectory to Dropbear.

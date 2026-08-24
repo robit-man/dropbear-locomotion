@@ -1,0 +1,12 @@
+ref_id: REF-059
+baseline: HIGH
+final_grade: MODERATE-HIGH
+study_design: peer-reviewed multi-mode whole-body imitation and distillation with real-humanoid evaluation
+downgrades:
+  - indirect to radial recovery and Dropbear closed-chain mechanics
+  - imitation oracle differs from the final learned-recovery objective
+upgrades:
+  - peer-reviewed ICRA paper and official project evidence
+  - unified multi-mode policy and transition demonstrations
+  - relevant history and distillation design
+hedging: Supports shared modes and transparent distillation, not hidden controller assistance or push-recovery promotion.

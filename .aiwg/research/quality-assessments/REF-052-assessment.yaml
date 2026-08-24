@@ -1,0 +1,13 @@
+ref_id: REF-052
+baseline: MODERATE
+final_grade: MODERATE
+study_design: large motion-tracking and latent-diffusion system with ablations and hardware demonstrations
+downgrades:
+  - recent complex preprint
+  - no controlled radial capture evaluation
+  - large morphology and data transfer gap
+upgrades:
+  - detailed supplementary methods and ablations
+  - simulator and physical robot evidence
+  - explicit latency and mechanical-fidelity tests
+hedging: Use failure-adaptive sampling after valid bins; reserve diffusion for a mature policy library.

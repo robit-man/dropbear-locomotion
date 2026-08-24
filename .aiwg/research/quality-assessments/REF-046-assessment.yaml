@@ -1,0 +1,13 @@
+ref_id: REF-046
+baseline: MODERATE
+final_grade: MODERATE
+study_design: pretrained whole-body tracker with residual adaptation ablations and robot deployment
+downgrades:
+  - recent preprint
+  - motion tracking differs from physical catch recovery
+  - analytical bounds are local and assumption-dependent
+upgrades:
+  - explicit CoM, Parseval, and KL ablations
+  - source-retention and target-adaptation comparisons
+  - simulation and real-world demonstrations
+hedging: Use as a bounded-adapter prior only after causal observability is proven.

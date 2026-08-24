@@ -1,0 +1,12 @@
+ref_id: REF-024
+baseline: HIGH
+final_grade: HIGH
+study_design: phase-2 randomized blinded-assessor clinical trial
+downgrades:
+  - modest sample and ambulatory chronic-stroke population
+  - high cardiovascular intensity has no one-to-one robot analogue
+upgrades:
+  - three-arm design separates intensity from variability
+  - registered trial with retention follow-up
+  - stepping dose and rate associated with walking gains
+hedging: Increase valid task repetitions and later variability; do not equate PPO aggressiveness with exercise intensity.

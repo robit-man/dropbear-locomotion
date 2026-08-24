@@ -1,0 +1,12 @@
+ref_id: REF-040
+baseline: HIGH
+final_grade: MODERATE-HIGH
+study_design: peer-reviewed nonlinear reachability analysis with sensitivity studies
+downgrades:
+  - planar human ankle-only model
+  - excludes hip knee arm and stepping strategies
+  - indirect embodiment for Dropbear
+upgrades:
+  - explicit HJB equations and admissibility constraints
+  - final peer-reviewed text and open code/manuscript
+hedging: Transfer the viability definition and constraints, not human thresholds or exoskeleton conclusions.

@@ -1,0 +1,11 @@
+ref_id: REF-030
+baseline: HIGH
+final_grade: HIGH
+study_design: evidence-based APTA clinical practice guideline
+downgrades:
+  - external cueing evidence is disease-specific
+  - a robot phase oscillator is only an engineering analogy
+upgrades:
+  - systematic review and explicit evidence-strength grading
+  - strong recommendation for cueing, gait, balance, and task-specific practice
+hedging: Use bounded cues for acquisition and require cue-off retention; do not model Parkinson pathology.

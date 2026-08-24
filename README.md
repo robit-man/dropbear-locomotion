@@ -1,15 +1,95 @@
-# Dropbear Locomotion
+# Dropbear Research
 
-COM-guided humanoid locomotion for the Dropbear robot in NVIDIA Isaac Lab,
-trained with RSL-RL PPO. This repository contains the robot USD, complete
-training environment, reward and penalty stack, checkpoint adapters,
-deterministic evaluator, interactive live viewer, and the validated v0.1.0
-policy artifacts. The experimental v0.2.0 update adds terrain-height
-observations, low-obstacle curriculum training, stronger bilateral gait
-shaping, and real training-environment passthrough in the live viewer.
+Evidence-first humanoid locomotion research for the Dropbear robot in NVIDIA
+Isaac Lab. This repository combines the corrected `dropbear-control-v1`
+mechanism, training and evaluation code, checkpoint adapters, interactive live
+viewer, compact evaluation evidence, policy artifacts, and the durable research
+record used to decide what may run next.
+
+The historical v0.1.0 and v0.2.x releases remain reproducible baselines. The
+active control-v1 work is intentionally stricter: rejected branches are kept as
+evidence, and no checkpoint is called promoted or converged without its stated
+deterministic and manual-viewer gates.
 
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/license-CC--BY--NC--SA--4.0-blue)](LICENSE)
 [![Hugging Face](https://img.shields.io/badge/model-Hugging%20Face-yellow)](https://huggingface.co/cudabenchmarktest/dropbear-locomotion)
+
+## Start here
+
+| If you want to… | Read this first |
+|---|---|
+| Resume the exact active work | [Current execution state](docs/locomotion-upgrade-research/CURRENT_EXECUTION_STATE.md) |
+| Understand the corrected robot and forbidden interfaces | [Control-v1 execution directive](docs/locomotion-upgrade-research/10_DROPBEAR_CONTROL_V1_EXECUTION_DIRECTIVE.md) |
+| Review the research and curriculum | [Research package index](docs/locomotion-upgrade-research/README.md) |
+| Contribute evidence or an implementation | [Research collaboration protocol](docs/RESEARCH_COLLABORATION.md) |
+| Add a paper, finding, or synthesis | [Research corpus drop zone](.aiwg/research/README.md) |
+| Understand what the public snapshot omits | [Public snapshot scope](docs/PUBLICATION_SCOPE.md) |
+| Understand checkpoint/GIF milestone publishing | [Milestone publication contract](docs/MILESTONE_PUBLICATION.md) |
+
+### Current decision point
+
+Stage328's actor-neutral randomized closed-loop authority experiment is now
+rejected. Identification A passed collection integrity, but its controls failed
+the preregistered drift gate (`0.608760 > 0.25`) and zero of five candidate
+whole-body axes cleared every independent effect, significance, sign, and
+two-axis gate. Identification B and the sealed evaluation remain permanently
+unopened. The next legal action is a materially distinct sibling restarted from
+immutable Stage312—not a tuned Stage328 descendant. No learned radial-push or
+walking policy has been promoted yet. Treat the append-only execution ledger—not
+this paragraph or conversation history—as the live source of truth.
+
+### Program target
+
+The active control-v1 program is:
+
+1. finish the causal bilateral support/release/flat-step foundation;
+2. train genuine physical radial catch recovery through `0.50 m/s` measured
+   COM delta-v, including `0.5–3.0 s` force pulses;
+3. expand the same radial headings into steady velocity and yaw commands for
+   more than 20 seconds, progressing through `0.50 m/s` before an optional
+   `1.00 m/s` stretch;
+4. add terrain generation and perception only after the flat-floor assurance
+   envelope passes.
+
+The full whole-body architecture, reward routing, and evidence gates are in
+[Directive 24](docs/locomotion-upgrade-research/24_WHOLE_BODY_CONTROL_RADIAL_RECOVERY_TO_AMBULATION.md).
+
+## Verified behavior milestones (newest first)
+
+No control-v1 crouch, radial-recovery, or sustained-radial-ambulation
+checkpoint has earned a README milestone yet. This is intentional: Stage324
+has no learned actor update, and the existing control-v1 trained-output GIFs
+are rejected T0a evidence.
+
+When a behavior passes, its checkpoint-bound genuine simulator GIF is inserted
+here at the top with checkpoint, evaluation, manual-viewer, and capture hashes.
+Older verified behaviors remain below it. See the
+[milestone publication contract](docs/MILESTONE_PUBLICATION.md) and the
+[complete visual provenance archive](evaluation/visual_provenance/README.md).
+
+### Historical visuals — not control-v1 milestones
+
+These continuous renders predate the current evidence contract; their exact
+checkpoint identity is unavailable, so they carry no promotion authority.
+
+![Historical unbound leftward motion](evaluation/visual_provenance/historical_dropbear_live_left_020_unbound.gif)
+
+![Historical unbound strafe motion](evaluation/visual_provenance/historical_dropbear_live_strafe_unbound.gif)
+
+### Collaboration loop
+
+1. Read the ledger header and latest journal entries before proposing work.
+2. State the unresolved question, candidate options, and evidence needed to
+   decide between them.
+3. Preserve rejected results and write new run outputs once; never overwrite
+   evidence to make a branch look successful.
+4. Put literature evidence in `.aiwg/research/` with source, finding, and
+   quality records; connect engineering consequences back to the directive.
+5. Record every material action, artifact hash, classification, and next legal
+   action in the ledger before handing off.
+
+The complete templates and coordination rules are in
+[docs/RESEARCH_COLLABORATION.md](docs/RESEARCH_COLLABORATION.md).
 
 ![Actual vectorized training environment mirrored in the interactive viewer](media/dropbear_train_live_domain_randomization.png)
 
@@ -173,8 +253,8 @@ The release was tested with Isaac Sim 6.0.0, the Isaac Lab repository at commit
 RSL-RL 5.0.1, PyTorch 2.10.0+cu128, and Python 3.12.
 
 ```bash
-git clone https://github.com/robit-man/dropbear-locomotion.git
-cd dropbear-locomotion
+git clone https://github.com/robit-man/dropbear-research.git
+cd dropbear-research
 git lfs install
 git lfs pull
 
@@ -241,6 +321,10 @@ contract.
 - [Checkpoint and deployment contract](docs/CHECKPOINTS.md)
 - [Live viewer and split-GPU rendering](docs/LIVE_VIEWER.md)
 - [Pose-transfer adapter and current boundaries](docs/POSE_TRANSFER.md)
+- [Current control-v1 execution state](docs/locomotion-upgrade-research/CURRENT_EXECUTION_STATE.md)
+- [Research package and evidence index](docs/locomotion-upgrade-research/README.md)
+- [Research collaboration and handoff protocol](docs/RESEARCH_COLLABORATION.md)
+- [Public snapshot scope and omitted raw data](docs/PUBLICATION_SCOPE.md)
 
 ## Scope and safety
 

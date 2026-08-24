@@ -1,0 +1,12 @@
+ref_id: REF-039
+baseline: MODERATE
+final_grade: MODERATE
+study_design: open-source PPO framework with simulation and hardware demonstrations
+downgrades:
+  - no direction-duration success surface
+  - no push-specific causal reward ablation
+  - morphology and actuator stack differ
+upgrades:
+  - official code and complete reward/randomization specification
+  - physical impact demonstration
+hedging: Reuse observation and randomization categories; independently gate every recovery reward.
